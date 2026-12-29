@@ -1,0 +1,165 @@
+"""Synthetic evidence for the multi-checkout report. No compiler or helper process."""
+import json
+import unittest
+
+import worktree_storage as storage
+
+
+GIB = storage.GIB
+
+
+def fixture(side):
+    cfg = None
+    if side != "native":
+        cfg = dict(engine=side, engine_build=("a" if side == "blood" else "b") * 64, id="builds",
+                   codec="lzbitmap", block_bytes=65536, shared_blocks=True, capacity_bytes=256 * GIB)
+    rows = []
+    run = dict(schema=1, layout="worktrees", trees=2, jobs=4, incremental=False, verified=True,
+               revision="c" * 40, rustc="rustc 1.95.0 (f00a 2026-01-05)", machine="arm64", system="27.0",
+               shared_registry=True, manifest_equal=True, objcopy_checked=True, config=cfg, samples=rows)
+
+    def sample(phase, i=0, step=0):
+        row = dict(phase=phase)
+        if phase in ("built", "before", "reopened", *storage.COMMANDS, "reopen-exec"):
+            row["tree"] = i
+        if phase in ("before", "built", "readback", "reread", "reopened"):
+            row.update(files=15 * i, logical_bytes=12 * GIB * i, stat_allocated_bytes=10 * GIB * i, seconds=.2)
+        if phase == "reread":
+            row["verified"] = True
+        if phase in (*storage.COMMANDS, "reopen-exec"):
+            row.update(tag=f"edit-{i}", verified=True, binary_bytes=20000 + i)
+        if phase in storage.COMMANDS:
+            times = {"cold": 10, "warm": 1, "reopen-reuse": 2}
+            warm = phase != "cold"
+            row.update(seconds=times[phase] * i * (1.1 if cfg else 1), user_seconds=1.0, system_seconds=.1,
+                       fresh=warm, artifacts=5, fresh_artifacts=5 if warm else 0)
+        if cfg and phase not in (*storage.COMMANDS, "reopen-exec", "readback", "reread"):
+            row.update(helper_seconds=.5, physical_bytes=5 * GIB * i or 4096)
+            if phase in ("mount", "before", "built", "remount", "reopened"):
+                metrics = dict.fromkeys(storage.COUNTERS, step)
+                metrics.update(user_cpu_us=step * 1000000, system_cpu_us=step * 500000, errors=0,
+                               peak_rss_bytes=(100 + step) * 1024**2)
+                row.update(metrics=metrics, used_bytes=10 * GIB * i + 4096)
+            if phase in ("verify", "last_verify"):
+                row["sharing"] = dict(slots=40, objects=10, stored_bytes=4000, unshared_bytes=16000)
+        if phase in ("before", "built", "reopened"):
+            row["host_bytes"] = row.get("physical_bytes", row["stat_allocated_bytes"])
+        rows.append(row)
+
+    if cfg:
+        sample("create")
+        sample("mount")
+    sample("before", step=1)
+    for i in (1, 2):
+        sample("cold", i)
+        sample("warm", i)
+        sample("built", i, i + 1)
+    sample("readback", 2)
+    if cfg:
+        for name in ("eject", "verify", "remount"):
+            sample(name, 2)
+    sample("reread", 2)
+    for phase in ("reopen-exec", "reopen-reuse"):
+        for i in (1, 2):
+            sample(phase, i)
+    sample("reopened", 2, 1)
+    if cfg:
+        sample("last_eject", 2)
+        sample("last_verify", 2)
+    return run
+
+
+def raw(*sides):
+    return dict(groups=[dict(name="Otto dev", runs=[fixture(s) for s in sides])])
+
+
+def find(trial, phase):
+    return next(row for row in trial["samples"] if row["phase"] == phase)
+
+
+class StorageTests(unittest.TestCase):
+    def test_compare_native_and_one_or_both_engines(self):
+        for candidates in (("rust",), ("blood",), ("blood", "rust")):
+            inputs = raw(*candidates, "native")
+            group = storage.collect(inputs)["groups"][0]
+            self.assertEqual(list(group["sides"]), ["native", *candidates])
+            native = group["sides"]["native"]
+            self.assertIsNone(native["helper"])
+            self.assertEqual(native["host_bytes"], 20 * GIB)
+            self.assertEqual(native["cargo_seconds"], 39)
+            for side in candidates:
+                row = group["sides"][side]
+                self.assertEqual(row["native_per_host"], 2)
+                self.assertEqual(row["saved_bytes"], 10 * GIB)
+                self.assertEqual(row["points"][0]["saved_bytes"], 5 * GIB)
+                self.assertEqual(row["cold_seconds"], 16.5)
+                self.assertAlmostEqual(row["warm_delta_pct"], 10)
+                self.assertAlmostEqual(row["cargo_delta_pct"], 10)
+                self.assertEqual(row["helper"]["cpu_seconds"], 3)
+                self.assertEqual(row["helper"]["peak_rss_bytes"], 103 * 1024**2)
+                self.assertEqual(row["sharing"]["duplicates"], 30)
+                self.assertEqual(row["sharing"]["saved_bytes"], 12000)
+                self.assertEqual(row["last_sharing"]["saved_pct"], 75)
+
+    def test_markdown_and_json_discard_private_diagnostics(self):
+        inputs = raw("native", "rust")
+        find(inputs["groups"][0]["runs"][1], "cold")["private"] = "/sensitive/location"
+        result = storage.collect(inputs)
+        text = "\n".join(storage.markdown({"trees": result}))
+        self.assertNotIn("sensitive", json.dumps(result) + text)
+        self.assertIn("identical-copy", text)
+        self.assertIn("2.00×", text)
+        self.assertIn("30 repeated", text)
+        self.assertIn("Native / Rust", text)
+        self.assertNotIn("Native / Blood", text)
+
+    def test_reject_unmatched_inputs(self):
+        for sides in (("native",), ("blood", "rust"), ("native", "native"), ("native", "blood", "blood")):
+            with self.subTest(sides=sides), self.assertRaises(ValueError):
+                storage.collect(raw(*sides))
+        for key, value in (("revision", "d" * 40), ("verified", False), ("trees", 1), ("machine", "x86_64"),
+                           ("rustc", "rustc 1.90.0"), ("shared_registry", False), ("jobs", 2),
+                           ("manifest_equal", False), ("objcopy_checked", False), ("incremental", True)):
+            inputs = raw("native", "blood")
+            inputs["groups"][0]["runs"][1][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                storage.collect(inputs)
+        for key, value in (("codec", "lzfse"), ("block_bytes", 131072), ("capacity_bytes", 128 * GIB),
+                           ("engine_build", "bad"), ("id", "go")):
+            inputs = raw("native", "rust", "blood")
+            inputs["groups"][0]["runs"][1]["config"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                storage.collect(inputs)
+
+    def test_bad_phase_cache_timing_or_storage(self):
+        cases = [
+            ("cold", "fresh", True), ("warm", "fresh_artifacts", 4), ("warm", "verified", False),
+            ("reopen-exec", "tag", "edit-2"), ("reopen-reuse", "seconds", float("nan")),
+            ("cold", "user_seconds", -1), ("warm", "seconds", True), ("built", "host_bytes", 1),
+            ("built", "logical_bytes", 24 * GIB), ("reopened", "physical_bytes", 0),
+            ("readback", "files", 31), ("reread", "logical_bytes", 3), ("reread", "verified", False),
+            ("last_eject", "helper_seconds", 0), ("last_verify", "sharing", {}), ("verify", "phase", "bogus"),
+        ]
+        for phase, key, value in cases:
+            inputs = raw("native", "rust")
+            find(inputs["groups"][0]["runs"][1], phase)[key] = value
+            with self.subTest(phase=phase, key=key), self.assertRaises(ValueError):
+                storage.collect(inputs)
+
+    def test_invalid_sharing_and_helper_measurements(self):
+        for phase, group, key, value in (
+                ("verify", "sharing", "stored_bytes", 1000000), ("last_verify", "sharing", "objects", 41),
+                ("verify", "sharing", "unshared_bytes", 3999), ("before", "metrics", "errors", 1),
+                ("built", "metrics", "system_cpu_us", 0), ("reopened", "metrics", "peak_rss_bytes", 0)):
+            inputs = raw("native", "rust")
+            find(inputs["groups"][0]["runs"][1], phase)[group][key] = value
+            with self.subTest(phase=phase, key=key), self.assertRaises(ValueError):
+                storage.collect(inputs)
+        inputs = raw("native", "rust")
+        inputs["groups"][0]["runs"][1]["config"]["shared_blocks"] = False
+        with self.assertRaises(ValueError):
+            storage.collect(inputs)
+
+
+if __name__ == "__main__":
+    unittest.main()

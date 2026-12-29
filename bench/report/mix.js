@@ -1,0 +1,195 @@
+'use strict';
+
+// Mirror mix.py. Convert SI GB to integer bytes before checking limits so
+// e.g. 0.1 GB + 0.2 GB fills a 0.3 GB drive exactly.
+function mixPlan(data, drive = 1000, rust = 180, go = 40, stage = 'tested', goal = 2) {
+  const gb = 1e9;
+  function bytes(n) {
+    const size = Math.round(n * gb);
+    if (n < 0 || !Number.isSafeInteger(size) || size / gb !== n) {
+      throw new RangeError('Enter nonnegative GB amounts, accurate to whole bytes, below 9,007,200 GB.');
+    }
+    return size;
+  }
+  function project(size, host, native) {
+    if (!size) return 0;
+    if (![host, native].every(n => Number.isFinite(n) && n > 0)) {
+      throw new Error('The report lacks a matching storage measurement for this mix.');
+    }
+    return size * (host / native);
+  }
+  drive = bytes(drive);
+  rust = bytes(rust);
+  go = bytes(go);
+  if (!drive) throw new RangeError('Drive size must be greater than zero.');
+  if (rust + go > drive) throw new RangeError('Rust outputs and Go cache together exceed the drive size.');
+  if (!['built', 'edited', 'tested'].includes(stage) || ![2, 4, 10, 100].includes(goal)) {
+    throw new RangeError('Choose a listed build stage and capacity goal.');
+  }
+  const native = drive - rust - go;
+  const limit = drive / goal;
+  const budget = limit - native;
+  const summary = {
+    native:native / gb, fraction:native / drive, cap:native ? drive / native : null,
+    limit:limit / gb, required:budget > 0 ? (rust + go) / budget : null
+  };
+  const otto = data.workloads?.otto;
+  const cache = data.workloads?.go;
+  const base = otto?.native?.stages?.[stage];
+  for (const engine of ['blood', 'rust']) {
+    const cargo = project(rust, otto?.[engine]?.stages?.[stage]?.physical_bytes,
+      base?.apfs_unique_bytes ?? base?.stat_allocated_bytes);
+    const shared = project(go, cache?.[engine]?.physical_bytes, cache?.native?.allocated_bytes);
+    const used = native + cargo + shared;
+    if (!Number.isFinite(used) || used <= 0) throw new Error('Invalid projected host allocation.');
+    summary[engine] = {
+      cargo:cargo / gb, go:shared / gb, used:used / gb, saved:(drive - used) / gb,
+      ratio:drive / used, meets:used <= limit
+    };
+  }
+  return summary;
+}
+
+function renderMix(data) {
+  const root = document.getElementById('mix-planner');
+  root.replaceChildren();
+  root.setAttribute('aria-labelledby', 'mix-title');
+  const num = (n, digits = 2) => n.toLocaleString('en-US', {maximumFractionDigits:digits});
+  const ratio = n => (n < 0.001 ? '<0.001' : num(n, 3)) + '×';
+  const space = n => {
+    if (n === 0 || Math.abs(n) >= 1) return num(n) + ' GB';
+    if (Math.abs(n) >= 1e-3) return num(n * 1e3) + ' MB';
+    if (Math.abs(n) >= 1e-6) return num(n * 1e6) + ' kB';
+    return num(n * 1e9) + ' B';
+  };
+  function add(parent, tag, text, style) {
+    const child = document.createElement(tag);
+    if (text !== undefined) child.textContent = text;
+    if (style) child.className = style;
+    parent.append(child);
+    return child;
+  }
+  function amount(label, id, initial) {
+    const field = add(add(controls, 'label', label), 'input');
+    field.id = 'mix-' + id;
+    field.type = 'number';
+    field.required = true;
+    field.min = '0';
+    field.step = 'any';
+    field.inputMode = 'decimal';
+    field.value = initial;
+    field.setAttribute('aria-describedby', 'mix-hint mix-error');
+    field.addEventListener('input', update);
+    return field;
+  }
+  function menu(label, id, entries) {
+    const field = add(add(controls, 'label', label), 'select');
+    field.id = 'mix-' + id;
+    for (const [value, title] of entries) add(field, 'option', title).value = value;
+    field.addEventListener('change', update);
+    return field;
+  }
+
+  const heading = add(root, 'div', undefined, 'heading');
+  add(heading, 'h2', 'How much of your drive could you save?').id = 'mix-title';
+  add(heading, 'span', 'Estimate · decimal GB');
+  add(root, 'p', 'Start with a full drive. Enter the space these folders use on native APFS. ' +
+    'Try 70, 150 or 180 GB of Rust builds, or enter your own amount. The estimate scales the full Otto ' +
+    'build and a smaller Go cache sample. Everything else stays unchanged.').id = 'mix-hint';
+  const controls = add(root, 'div', undefined, 'controls');
+  const drive = amount('Drive size (GB)', 'drive', 1000);
+  const rust = amount('Rust builds (GB)', 'rust', 180);
+  const go = amount('Go cache (GB)', 'go', 40);
+  const sizes = add(root, 'datalist');
+  sizes.id = 'mix-sizes';
+  for (const n of [70, 150, 180]) add(sizes, 'option').value = n;
+  rust.setAttribute('list', sizes.id);
+  const stage = menu('Rust build stage', 'stage', [
+    ['tested', 'After edits and tests'], ['built', 'First build'], ['edited', 'After edits and restore']
+  ]);
+  const goal = menu('Whole-drive goal', 'goal', [2, 4, 10, 100].map(n => [n, n + '×']));
+  const error = add(root, 'p', undefined, 'cost');
+  error.id = 'mix-error';
+  error.setAttribute('role', 'alert');
+  const status = add(root, 'div');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
+  const summary = add(status, 'p');
+  summary.id = 'mix-summary';
+  const goalNote = add(status, 'p', undefined, 'note');
+  goalNote.id = 'mix-goal-status';
+  const target = add(root, 'div');
+  const details = add(root, 'details');
+  add(details, 'summary', 'How the planner estimates space');
+  add(details, 'p', 'Each workload uses its measured host storage divided by the matching native allocation. ' +
+    'Rust uses the full Otto build at the selected stage. Go uses the shared cache from the two-checkout ' +
+    'fixture. These ratios include the entire backing store. The planner assumes no extra sharing across worktrees.');
+  add(details, 'p', 'The whole-drive ratio divides the original allocation by total projected use. It represents ' +
+    'effective capacity only if the proportions, file contents, sharing and overhead remain comparable. ' +
+    'Negative savings indicate the files would exceed the drive size. APFS clones, snapshots and free-space ' +
+    'reserves can change actual savings. Goal checks use unrounded values.');
+
+  function update() {
+    target.replaceChildren();
+    summary.replaceChildren();
+    goalNote.textContent = '';
+    error.textContent = '';
+    for (const field of [drive, rust, go]) field.removeAttribute('aria-invalid');
+    const invalid = [drive, rust, go].filter(field => !field.validity.valid ||
+      !Number.isFinite(field.valueAsNumber) || (field === drive && !drive.valueAsNumber));
+    if (invalid.length) {
+      for (const field of invalid) field.setAttribute('aria-invalid', 'true');
+      error.textContent = 'Enter a positive drive size and zero or more GB in each cache field.';
+      return;
+    }
+    const multiple = Number(goal.value);
+    let result;
+    try {
+      result = mixPlan(data, drive.valueAsNumber, rust.valueAsNumber, go.valueAsNumber, stage.value, multiple);
+    } catch (e) {
+      if (e instanceof RangeError) {
+        for (const field of [drive, rust, go]) field.setAttribute('aria-invalid', 'true');
+      }
+      error.textContent = e.message;
+      return;
+    }
+    const engines = [['blood', 'Blood'], ['rust', 'Rust']];
+    const message = engines.map(([key, name]) => {
+      const row = result[key];
+      return name + (row.saved >= 0 ? ' saves ' : ' needs ') + space(Math.abs(row.saved)) +
+        (row.saved < 0 ? ' extra' : '') + ' (' + ratio(row.ratio) + ')';
+    }).join('. ');
+    add(summary, 'strong', message + '. ');
+    summary.append(space(result.native) + ' (' + num(result.fraction * 100) + '%) stays unchanged. ');
+    if (result.fraction === 1) {
+      summary.append('With no caches selected, the drive stays at 1×.');
+    } else if (result.cap === null) {
+      summary.append('No unchanged files limit the ratio in this mix.');
+    } else {
+      summary.append('Even if the caches took almost no space, the drive ratio could only approach ' +
+        ratio(result.cap) + '.');
+    }
+    const grid = add(target, 'table');
+    grid.setAttribute('aria-label', 'Estimated space on the host and capacity goals');
+    const titles = ['Engine', 'Rust builds', 'Go cache', 'Total used', 'Saved', 'Drive ratio', 'Meets ' + multiple + '×?'];
+    const head = grid.createTHead().insertRow();
+    for (const text of titles) add(head, 'th', text).scope = 'col';
+    const body = grid.createTBody();
+    for (const [key, name] of engines) {
+      const row = body.insertRow();
+      add(row, 'th', name, key).scope = 'row';
+      const value = result[key];
+      const cells = [space(value.cargo), space(value.go), space(value.used), space(value.saved),
+        ratio(value.ratio), value.meets ? 'Yes' : 'No'];
+      cells.forEach((text, i) => { add(row, 'td', text).dataset.label = titles[i + 1]; });
+    }
+    const budget = space(result.limit);
+    goalNote.textContent = result.required === null ?
+      'A ' + multiple + '× goal is impossible for this mix. Unchanged files alone use at least the entire ' +
+        budget + ' budget. Less than ' + num(100 / multiple) + '% of the drive could stay unchanged.' :
+      'To reach ' + multiple + '×, today’s files must fit in ' + budget + '. That leaves ' +
+        space(result.limit - result.native) + ' for the caches, requiring a combined ratio of at least ' +
+        ratio(result.required) + '.';
+  }
+  update();
+}

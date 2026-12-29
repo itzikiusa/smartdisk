@@ -1,0 +1,105 @@
+"""Validate the optimization runs independently of the default workload table."""
+import argparse
+import json
+from pathlib import Path
+import re
+
+from collect import ROOT, SIDES, projects, require
+import paired_builds
+import tuning
+import worktree_storage
+import workflows
+
+
+def package(directory, plan):
+    """Resolve only flat filenames in a local run plan. Embed the records, never their paths."""
+    def record(name):
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*\.json", name), "expected a report filename")
+        path = directory / name
+        require(path.is_file() and not path.is_symlink(), "expected a local report")
+        return json.loads(path.read_text())
+
+    plan = record(plan)
+    base = plan["baseline"]
+    base["runs"] = [record(name) for name in base["runs"]]
+    for group in plan["tuning"]["groups"]:
+        for case in group["cases"]:
+            case["runs"] = [record(name) for name in case["runs"]]
+    for run in plan["paired"]["runs"]:
+        run["record"] = record(run["record"])
+    for group in plan["trees"]["groups"]:
+        group["runs"] = [record(name) for name in group["runs"]]
+    plan["commands"] = [record(name) for name in plan.get("commands", [])]
+    return plan
+
+
+def collect(raw, project, current, archives):
+    """Only pool baseline phases when project, build settings and engine archives match."""
+    baseline = raw["baseline"]
+    require(re.fullmatch("[0-9a-f]{40}", baseline["commit"]), "missing original implementation")
+    plan = {k: project[k] for k in ("revision", "rustc", "jobs", "incremental")}
+
+    def check(config):
+        if config:
+            require(config["engine_build"] == archives[config["engine"]], "unexpected block archive")
+
+    for run in baseline["runs"]:
+        check(run["config"])
+        require(all(run[k] == v for k, v in project.items()), "mismatched original build settings")
+        if run["config"]:
+            c = run["config"]
+            require(c["codec"] == "lzbitmap" and c["block_bytes"] == 65536 and c["shared_blocks"],
+                    "unexpected original settings")
+    before = projects(baseline["runs"])
+    for item in raw["paired"]["runs"]:
+        run = item["record"]
+        require(all(run[k] == v for k, v in plan.items()), "paired build used a different project")
+        for trial in run["trials"].values():
+            check(trial["config"])
+    for group in raw["tuning"]["groups"]:
+        for case in group["cases"]:
+            for run in case["runs"]:
+                check(run["config"])
+    for group in raw["trees"]["groups"]:
+        for run in group["runs"]:
+            check(run["config"])
+            require(all(run[k] == v for k, v in plan.items()), "worktrees use a different project")
+    return dict(before=before, baseline=baseline["commit"], current=current,
+                commands=workflows.collect(raw.get("commands", []), project, archives),
+                paired=paired_builds.collect(raw["paired"]), tuning=tuning.collect(raw["tuning"]),
+                trees=worktree_storage.collect(raw["trees"]))
+
+
+def markdown(data):
+    yield "# Faster builds on compressed storage\n"
+    yield from workflows.markdown(data)
+    yield "## Original and updated storage implementations\n"
+    yield (f'The original runs used the storage implementation at `{data["baseline"][:10]}`. '
+           "The table compares separate runs on a shared Mac. Host load varied. "
+           "Use the alternating edits below to compare changes under similar load.\n")
+    yield "| Version | Storage | Clean build | Edited build | No changes after edit | After tests |"
+    yield "| --- | --- | ---: | ---: | ---: | ---: |"
+    for group, label in (("before", "Original"), ("current", "Updated")):
+        for side in SIDES:
+            row = data[group][side]
+            t = row["timings_ms"]
+            s = row["stages"]["tested"]
+            n = s["physical_bytes"] if side != "native" else s.get("apfs_unique_bytes")
+            size = f"{n/1e9:.2f} GB" if n is not None else "Unmeasured¹"
+            name = "Native APFS" if side == "native" else side.capitalize()
+            yield (f'| {label} | {name} | {t["cold"]/1000:.2f} s | {t["edit"]/1000:.2f} s | '
+                   f'{t["warm"]/1000:.3f} s | {size} |')
+    yield ""
+    yield "¹ The first runs predate the APFS clone inventory. Native file totals would double count shared blocks.\n"
+    for module in (paired_builds, worktree_storage, tuning):
+        yield from module.markdown(data)
+        yield ""
+
+
+if __name__ == "__main__":
+    from render import load
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--input", type=Path, default=ROOT / "bench/results")
+    args = parser.parse_args()
+    print("\n".join(markdown(load(args.input)["performance"])).rstrip())

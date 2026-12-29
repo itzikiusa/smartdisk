@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>SmartDisk • Measured on a Mac</title>
+<style>{{styles.css}}</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg aria-hidden="true" width="34" height="34" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.8">
+      <path d="M2 10 18 3 34 10 18 17Z" fill="currentColor"/>
+      <path d="M2 18 18 25 34 18M2 26 18 33 34 26"/>
+    </svg>
+    SmartDisk <span>0.2</span>
+  </div>
+  <div class="machine" id="machine"></div>
+</header>
+<main>
+  <h1>What does compression cost?</h1>
+  <p class="lead">The same work on native APFS and two compressed volumes. Switch workloads to see where the extra space is worth the wait.</p>
+  <nav aria-label="Measurement sections">
+    <button type="button" aria-pressed="true" aria-controls="daily">Daily use</button>
+    <button type="button" id="speed-tab" aria-pressed="false" aria-controls="speed" hidden>Build speed</button>
+    <button type="button" aria-pressed="false" aria-controls="engine">Rust vs Blood</button>
+    <button type="button" aria-pressed="false" aria-controls="files">Files &amp; media</button>
+    <button type="button" aria-pressed="false" aria-controls="safety">Recovery tests</button>
+  </nav>
+
+  <noscript>Open the Markdown measurement report for the static tables, or enable JavaScript locally.</noscript>
+  <section id="daily">
+    <div class="controls">
+      <label>Workload<select id="task"></select></label>
+      <label>Operation<select id="phase"></select></label>
+      <label id="stage-label">When to measure space<select id="stage">
+        <option value="tested">After edits and tests</option>
+        <option value="built">After first build</option>
+        <option value="edited">After edits and restore</option>
+      </select></label>
+    </div>
+    <div id="summary" role="status"></div>
+    <div class="pair">
+      <div><h2>Space on disk</h2><div id="storage"></div></div>
+      <div><h2>Elapsed time</h2><div id="elapsed"></div></div>
+    </div>
+    <p class="note" id="context"></p>
+    <div class="heading">
+      <h2>Resource use</h2>
+      <span id="repeat"></span>
+    </div>
+    <div id="resources"></div>
+    <p class="note" id="basis"></p>
+    <details>
+      <summary>What the storage numbers include</summary>
+      <div id="sizes"></div>
+      <p>File length is what applications see. APFS file allocation counts each inode once. Otto inventories also count each fully shared APFS data fork once. Partially shared files can still count more than once. Inside the volume, APFS used space includes metadata. The host cost includes the block database and its allocated side files at checkpoint. These measurements do not predict an exact change in the Finder free-space counter.</p>
+    </details>
+    <details>
+      <summary>Startup, shutdown and variation</summary>
+      <div id="lifecycle"></div>
+      <p id="variation"></p>
+    </details>
+    <div id="live-read"></div>
+    <div class="projection">
+      <div>
+        <h2>Try a larger cache</h2>
+        <p>Estimate only. Assumes the same mix of data, duplication, edits and metadata as this selected sample. The rest of the drive stays unchanged.</p>
+      </div>
+      <label>File data in GB<input type="number" min="1" max="4096" step="1" value="70" id="capacity"></label>
+      <output for="capacity" id="estimate"></output>
+    </div>
+    <section id="mix-planner"></section>
+  </section>
+
+  <section id="engine" hidden>
+    <h2>Do the engines allocate on every call?</h2>
+    <p id="allocations"></p>
+    <div class="controls">
+      <label>Buffers<select id="buffers"><option value="reuse">Reused</option><option value="request">Fresh per call</option></select></label>
+      <label>Codec<select id="codec"></select></label>
+      <label>Block<select id="block"></select></label>
+      <label>Payload<select id="payload"></select></label>
+      <label>Operation<select id="operation"></select></label>
+    </div>
+    <div id="engine-data" aria-live="polite"></div>
+    <p class="note" id="method"></p>
+    <div class="heading"><h2>Allocation probe</h2><label>Probe<select id="probe"></select></label></div>
+    <div id="heap-data"></div>
+    <p class="note">The probe counts requests from the static libraries after warm-up. Internal allocations in Apple’s shared libraries, SQLite, Swift and the filesystem are outside its scope. Requested bytes measure traffic. They do not measure retained RAM. Only the buffer, block size and codec selections affect this separate probe.</p>
+    <h2>Memory in the mounted helper</h2>
+    <div id="helper-heap"></div>
+    <p class="note">Each row shows medians across runs. Darwin reports live bytes and allocated objects across all malloc zones at the final checkpoint, including SQLite, Swift and the engine. Peak resident memory covers the helper through that checkpoint.</p>
+    <h2>Mac app at rest</h2>
+    <div id="gui"></div>
+    <p class="note" id="gui-scope"></p>
+    <h2>Implementation and build effort</h2>
+    <div id="toolchains"></div>
+    <p class="note" id="tool-method"></p>
+    <h2>What's in each app?</h2>
+    <div id="footprint"></div>
+    <p class="note">App size sums regular files in the signed bundle, including its icon. The helper includes the engine, storage and transport. Machine code refers to its Mach-O <code>__text</code> section. The static library is a build intermediate and stays out of the app.</p>
+    <h2>Where the code branches</h2>
+    <div id="structure"></div>
+    <p class="note" id="branch-method"></p>
+    <details>
+      <summary>Inspect individual functions</summary>
+      <div id="functions"></div>
+      <p>A source-level estimate counts conditional expressions, loops, match alternatives beyond the first, short-circuit operators, Rust error propagation with <code>?</code> and <code>let … else</code>. Each counts once. Macros and compiler-generated paths are excluded. Line wrapping and explicit validation differ across languages.</p>
+    </details>
+  </section>
+
+  <section id="files" hidden>
+    <section id="sharing-evidence"></section>
+    <h2>Already compressed files</h2>
+    <p>Generated video, images and a game-style asset pack were copied unchanged. Each case used a fresh volume with sharing off. Negative savings mean the files cost more space.</p>
+    <div id="media"></div>
+    <p class="note">Whole-store overhead matters on samples this small. The raw RGB control also has less visual noise. These are storage tests, with no playback or game performance measurements.</p>
+    <h2>Repeated build outputs</h2>
+    <p>Each set contains the same compiled files written again by byte stream. Separate worktrees usually share less. The last steps replace files, delete one set and compact the backing store.</p>
+    <div id="corpus"></div>
+    <p class="note">Deleting files frees space inside the mounted APFS volume. Blocks on the host can remain allocated until APFS reuses them. Compaction can only reclaim unused SQLite pages.</p>
+    <h2>Large volume readback</h2>
+    <p id="scale-context"></p>
+    <div class="projection">
+      <label>Copies written<select id="sets"></select></label>
+      <output for="sets" id="scale"></output>
+    </div>
+    <p class="note" id="scale-memory"></p>
+  </section>
+
+  <section id="speed" hidden>
+    <div id="workflow">
+      <h2>How long until the command returns?</h2>
+      <div class="controls">
+        <label>Build and storage<select id="workflow-trial"></select></label>
+        <label>Time measured<select id="workflow-clock">
+          <option value="" selected>From launch to return</option>
+          <option value="checked_">Add package verification</option>
+        </select></label>
+      </div>
+      <div id="workflow-times"></div>
+      <p class="note" id="workflow-note"></p>
+      <details>
+        <summary>Resource use per edit and native space</summary>
+        <div id="workflow-cost"></div>
+        <div id="workflow-breakdown"></div>
+        <p>Range covers matched edits. Cargo and launcher times are separated only for managed placements. The automatic check is already in the command time. Other launcher time excludes Cargo and this check.</p>
+        <p>Host totals include the compressed store and the native part after restoring the source. CPU is cumulative across cores. The helper peak covers the process lifetime through that edit. The native package keeps the target and the selected package on the host.</p>
+      </details>
+    </div>
+    <h2>How much time does a rebuild add?</h2>
+    <p class="note">The trials alternate storage options after each source edit. Each build runs the new executable and checks its output.</p>
+    <div class="controls">
+      <label>Experiment<select id="paired-run"></select></label>
+      <label>Time measured<select id="paired-clock">
+        <option value="checked_" selected>Cargo + output verification</option>
+        <option value="">Cargo only</option>
+      </select></label>
+      <label>Target space gain<select id="paired-goal">
+        <option value="1">Any gain</option><option value="2" selected>2×</option>
+        <option value="3">3×</option><option value="4">4×</option><option value="5">5×</option>
+      </select></label>
+    </div>
+    <div id="paired-answer" role="status"></div>
+    <div id="paired-times"></div>
+    <p class="note" id="paired-method"></p>
+    <details>
+      <summary>CPU, memory and executable placement</summary>
+      <div id="paired-cost"></div>
+      <p>The default comparison adds the separate output check to each command before comparing times. Launcher startup, mount checks, benchmark probes and checkpoints are excluded. The changed ranges method also verifies the staged file inside Cargo. Native peaks are sampled and can miss short spikes.</p>
+      <div id="paired-transfer"></div>
+    </details>
+    <h2>Multiple checkouts on one volume</h2>
+    <div class="controls">
+      <label>Independent builds<select id="tree-run"></select></label>
+      <label>Checkouts kept<select id="tree-count"></select></label>
+    </div>
+    <div id="tree-storage"></div>
+    <p class="note" id="tree-note"></p>
+    <h2>Where the write time goes</h2>
+    <div class="controls"><label>Executable replacement test<select id="rewrite-run"></select></label></div>
+    <div id="rewrite-cost"></div>
+    <p class="note" id="rewrite-note"></p>
+    <details>
+      <summary>Helper activity during the replacement</summary>
+      <div id="rewrite-io"></div>
+      <p>Each component is a separate median across edits. Helper counters include work through the next checkpoint. The rewrite timer stops at the atomic replacement.</p>
+    </details>
+  </section>
+
+  <section id="safety" hidden>
+    <h2>What survived testing</h2>
+    <p>Both engines used the same block format and test oracles. Counts below describe different checks. They overlap, so adding them would overstate coverage.</p>
+    <div id="checks"></div>
+    <h2>What failed during development</h2>
+    <p>Injected short reads exposed silent damage during compaction and later during a partial write to a packed database page. Both engines shared the affected storage code. Compaction now verifies the data before committing, and the SQLite file layer rejects incomplete reads within an existing file. The extended matrix includes the previously failing cases.</p>
+    <aside><strong>Keep an independent copy.</strong> No test proves zero data loss. Power cuts, kernel crashes, loss of the latest journal and a killed live mount helper remain risks. A missing journal can leave an older database that still verifies. Use reproducible caches first.</aside>
+  </section>
+</main>
+<footer>SmartDisk on Apple Silicon · Experimental software · Local report with no network requests</footer>
+<script type="application/json" id="data">{{results}}</script>
+<script>{{density.js}}</script>
+<script>{{typesweep.js}}</script>
+<script>{{mix.js}}</script>
+<script>{{sharing.js}}</script>
+<script>{{experiments.js}}</script>
+<script>{{performance.js}}</script>
+<script>{{live_read.js}}</script>
+<script>{{charts.js}}</script>
+</body>
+</html>

@@ -1,0 +1,125 @@
+"""Offline capacity checks. The Node comparison uses only the pure calculator."""
+import json
+import math
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+import mix
+
+
+def sample():
+    def stages(key, sizes):
+        return dict(stages={k: {key: n, "logical_bytes": 9999, "used_bytes": 300}
+                            for k, n in zip(("built", "edited", "tested"), sizes)})
+    # Deliberately unrelated logical lengths, repeated-copy and small Rust results.
+    otto = dict(native=stages("stat_allocated_bytes", [100, 80, 200]),
+                blood=stages("physical_bytes", [25, 32, 100]), rust=stages("physical_bytes", [50, 48, 50]))
+    go = dict(native=dict(allocated_bytes=160, logical_bytes=10000),
+              blood=dict(physical_bytes=120), rust=dict(physical_bytes=40))
+    return dict(workloads=dict(otto=otto, go=go, rust=dict(physical_bytes=1)),
+                scale=dict(physical_bytes=1, logical_bytes=1_000_000))
+
+
+class MixTests(unittest.TestCase):
+    def test_default_uses_native_and_matching_host_allocations(self):
+        result = mix.plan(sample())
+        self.assertEqual(result["native"], 780)
+        self.assertEqual(result["fraction"], 0.78)
+        self.assertAlmostEqual(result["cap"], 1000 / 780)
+        self.assertIsNone(result["required"])
+        self.assertEqual(result["blood"], dict(cargo=90, go=30, used=900, saved=100, ratio=1000 / 900, meets=False))
+        self.assertEqual(result["rust"], dict(cargo=45, go=10, used=835, saved=165, ratio=1000 / 835, meets=False))
+
+    def test_only_cargo_depends_on_stage(self):
+        for stage, cargo in (("built", 45), ("edited", 72), ("tested", 90)):
+            result = mix.plan(sample(), stage=stage)["blood"]
+            self.assertEqual(result["cargo"], cargo)
+            self.assertEqual(result["go"], 30)
+            self.assertEqual(result["saved"], 220 - cargo - 30)
+
+    def test_unchanged_share_and_exact_goal_boundaries(self):
+        native = mix.plan(dict(workloads={}), rust=0, go=0)
+        self.assertEqual(native["cap"], 1)
+        self.assertEqual(native["blood"]["saved"], 0)
+        self.assertIsNone(native["required"])
+        for goal in mix.GOALS:
+            limit = 1000 / goal
+            boundary = mix.plan(sample(), rust=1000 - limit, go=0, goal=goal)
+            self.assertEqual(boundary["cap"], goal)
+            self.assertIsNone(boundary["required"])
+            one_more = mix.plan(sample(), rust=1000 - limit + 1, go=0, goal=goal)
+            self.assertEqual(one_more["required"], 1000 - limit + 1)
+            full = mix.plan(sample(), rust=1000, go=0, goal=goal)
+            self.assertIsNone(full["cap"])
+            self.assertEqual(full["required"], goal)
+            self.assertEqual(full["blood"]["meets"], goal <= 2)
+            self.assertEqual(full["rust"]["meets"], goal <= 4)
+        self.assertEqual(mix.plan(sample(), drive=0.3, rust=0.1, go=0.2)["native"], 0)
+        self.assertEqual(mix.plan(sample(), rust=500.000000001, go=0)["required"], 500_000_000_001)
+
+    def test_feasible_mix_and_expansion(self):
+        result = mix.plan(sample(), drive=500, rust=400, go=0)
+        self.assertEqual(result["required"], 400 / 150)
+        self.assertFalse(result["blood"]["meets"])
+        self.assertTrue(result["rust"]["meets"])
+        data = sample()
+        data["workloads"]["go"]["rust"]["physical_bytes"] = 200
+        row = mix.plan(data, rust=0)["rust"]
+        self.assertEqual(row["used"], 1010)
+        self.assertEqual(row["saved"], -10)
+        self.assertLess(row["ratio"], 1)
+
+    def test_rejects_bad_inputs_and_missing_evidence(self):
+        for key in ("drive", "rust", "go"):
+            for value in (-1, math.nan, math.inf, -math.inf, True, "", None, 1e-12, 1e20):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    mix.plan(sample(), **{key: value})
+        for args in (dict(drive=0, rust=0, go=0), dict(drive=219.999999999), dict(stage="unknown"), dict(goal=3)):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                mix.plan(sample(), **args)
+        data = sample()
+        del data["workloads"]["otto"]["rust"]["stages"]["tested"]
+        with self.assertRaises(ValueError):
+            mix.plan(data)
+        self.assertEqual(mix.plan(data, rust=0)["blood"]["go"], 30)
+        for bad in (0, -1, None, math.nan, math.inf):
+            data = sample()
+            data["workloads"]["go"]["native"]["allocated_bytes"] = bad
+            with self.assertRaises(ValueError):
+                mix.plan(data)
+
+    def test_static_scenarios(self):
+        lines = mix.markdown(sample())
+        self.assertIn("| 180 GB | After tests | Blood | 780 GB | 900.00 GB | 100.00 GB | 1.111× |", lines)
+        self.assertIn("| 180 GB | After tests | Rust | 780 GB | 835.00 GB | 165.00 GB | 1.198× |", lines)
+        self.assertEqual(sum(line.startswith("| 70 GB |") for line in lines), 2)
+        self.assertEqual(sum(line.startswith("| 150 GB |") for line in lines), 2)
+        self.assertEqual(sum(line.startswith("| 180 GB |") for line in lines), 6)
+        self.assertIn("1.282×", "\n".join(lines))
+        self.assertIn("10 GB for 100×", "\n".join(lines))
+
+    @unittest.skipUnless(shutil.which("node"), "Node is optional for cross-checking the browser calculator")
+    def test_browser_and_markdown_agree(self):
+        cases = [[drive, rust, go, stage, goal] for stage in mix.STAGES for goal in mix.GOALS
+                 for drive, rust, go in ((1000, 70, 40), (1000, 150, 40), (1000, 180, 40), (500, 400, 0),
+                                         (1000, 500, 0), (1000, 500.000000001, 0), (1, 0, 0), (0.3, 0.1, 0.2))]
+        code = Path(__file__).with_name("mix.js").read_text() + """
+const {data, cases} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const assert = require('node:assert/strict');
+for (const args of [[0, 0, 0], [100, 90, 11], [NaN], [1, null, 0], [1, 0, -1], [Infinity],
+                    [1, 0, 0, 'unknown'], [1, 0, 0, 'tested', 3], [10, 0, 1e-12]]) {
+  assert.throws(() => mixPlan(data, ...args), RangeError);
+}
+assert.throws(() => mixPlan({workloads:{}}), /measurement/);
+process.stdout.write(JSON.stringify(cases.map(args => mixPlan(data, ...args))));
+"""
+        run = subprocess.run(["node", "-e", code], text=True, capture_output=True,
+                             input=json.dumps(dict(data=sample(), cases=cases)), timeout=5)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(json.loads(run.stdout), [mix.plan(sample(), *args) for args in cases])
+
+
+if __name__ == "__main__":
+    unittest.main()

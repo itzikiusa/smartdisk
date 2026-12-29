@@ -37,7 +37,9 @@ if (( stress )); then
     db_rounds=10
 fi
 unset SMARTDISK_TEST_COPY_TOOL
-for suite in builds corpus data density hotlink integrity interop iofault media real relink report transactions; do
+clang -O2 -Wall -Wextra -Werror bench/live_read/reader.c -o "$evidence/reader"
+export SMARTDISK_LIVE_READER="$evidence/reader"
+for suite in builds cargo_edits cargo_units corpus data deltalink density hotlink integrity interop iofault live_read media real relink report transactions; do
     python3 -B -m unittest discover -s "bench/$suite" -v
 done
 python3 -B bench/test_compare.py
@@ -58,6 +60,10 @@ if (( mounted )); then
     bench/transport/run.sh -fsanitize=address,undefined
     bench/transport/image.sh
     scripts/build-app.sh both
+    if (( stress )); then
+        clang -O3 -Wall -Wextra -Werror bench/relink/patch.c -o "$evidence/patch"
+        edit_cargo=${SMARTDISK_TEST_CARGO:-$(rustup which cargo)}
+    fi
     blood="$PWD/.build/SmartDisk-Blood.app/Contents/MacOS/smartdisk-volume"
     rust="$PWD/.build/SmartDisk-Rust.app/Contents/MacOS/smartdisk-volume"
     for tool in "$blood" "$rust"; do
@@ -76,6 +82,8 @@ if (( mounted )); then
             save_result "$engine-large.json" python3 -B bench/integrity/large.py "${common[@]}"
             save_result "$engine-commands.json" python3 -B bench/builds/commands.py "${common[@]}"
             save_result "$engine-languages.json" python3 -B bench/builds/languages.py "${common[@]}" --jobs 2
+            save_result "$engine-cargo-edits.json" python3 -B bench/cargo_edits/mounted.py "${common[@]}" \
+                --cargo "$edit_cargo" --patch "$evidence/patch"
         fi
     done
     save_result "interop.json" python3 -B bench/interop/run.py --blood "$blood" --rust "$rust" --scratch "$scratch" "${interop[@]}"
