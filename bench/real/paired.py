@@ -46,6 +46,48 @@ def schedule(labels, edits):
     yield "core-tests", None, order(labels, edits + 1)
 
 
+def arm_count(index):
+    sizes = (8, 256, 32, 512, 64, 128)
+    return sizes[index % len(sizes)] + index // len(sizes)
+
+
+def varied_revision(source, tag):
+    """Vary code and constant sizes, exercising every branch before emitting the tag."""
+    edited = revision(source, tag)
+    marker = f'println!("{tag}");'
+    require(edited.count(marker) == 1, "ambiguous probe marker")
+    index = int(tag.removeprefix("edit-"))
+    require(index <= 20, "unsupported edit index")
+    count = arm_count(index)
+    arms = []
+    expected = 1
+    for i in range(count):
+        factor = 2 * (index + i) + 3
+        literal = f"{index}_{i}_" + chr(97 + (index + i) % 26) * (1 + (31 * index + 17 * i) % 191)
+        arms.append(f'                {i} => (value.wrapping_mul({factor}), b"{literal}".as_slice()),')
+        expected = (expected * factor + sum(literal.encode("ascii"))) % (1 << 64)
+    cases = "\n".join(arms)
+    probe = f"""
+        #[inline(never)]
+        fn smartdisk_probe(i: usize, value: u64) -> (u64, &'static [u8]) {{
+            match i {{
+{cases}
+                _ => unreachable!(),
+            }}
+        }}
+        let mut value = 1u64;
+        for i in 0..{count}usize {{
+            let (base, bytes) = smartdisk_probe(std::hint::black_box(i), value);
+            value = base;
+            for &byte in bytes {{
+                value = value.wrapping_add(u64::from(byte));
+            }}
+        }}
+        if value != {expected}u64 {{ return ExitCode::FAILURE; }}
+        {marker}"""
+    return edited.replace(marker, probe)
+
+
 def check_log(log, phase, keep_debug_info):
     """Extract only the strip mode from Cargo's private verbose output."""
     require(b"stripping debug info with" not in log, "rust-objcopy failure")
@@ -106,11 +148,15 @@ class PairedBuild(Build):
     def eject(self, name):
         self.record(name, **self.volume("eject"))
 
+    def edit_source(self, tag):
+        generate = varied_revision if self.args.varied_edits else revision
+        return generate(self.original, tag)
+
     def stage(self, phase, tag):
-        if phase == "edit":
-            self.entry.write_text(revision(self.original, tag))
-        elif phase == "restore":
-            self.entry.write_text(self.original)
+        if phase in ("edit", "restore"):
+            require(self.entry.resolve(strict=True) == self.entry and self.entry.stat().st_nlink == 1,
+                    "unexpected entrypoint link")
+            self.entry.write_text(self.edit_source(tag) if phase == "edit" else self.original)
         offset = self.log.stat().st_size if self.log.exists() else 0
         before = self.volume("checkpoint") if self.tool and phase == "edit" else None
         # Build.build's timer encloses only Cargo. Its executable checks finish
@@ -121,6 +167,8 @@ class PairedBuild(Build):
             row["helper"] = helper_sample(before, self.volume("checkpoint"))
         if tag:
             row["tag"] = tag
+            if self.args.varied_edits:
+                row["synthetic_arms"] = arm_count(int(tag.removeprefix("edit-")))
         with self.log.open("rb") as log:
             log.seek(offset)
             mode = check_log(log.read(), phase, self.args.keep_debug_info)
@@ -156,6 +204,16 @@ class SplitBuild(PairedBuild, NativeBinary):
             check_log(log.read(), "reopen-reuse", self.args.keep_debug_info)
 
 
+def delta_layout():
+    # Keep the experimental wrapper dependency out of ordinary project runs.
+    from delta import DeltaBinary
+
+    class PairedDelta(PairedBuild, DeltaBinary):
+        """Use the paired schedule and the delta publication and remount checks."""
+
+    return PairedDelta
+
+
 def cpu(row):
     return row["user_seconds"] + row["system_seconds"]
 
@@ -164,7 +222,7 @@ def summary(samples):
     result = dict(storage={})
     for s in samples:
         if s["phase"] in ("built", "edited", "tested"):
-            cache = s.get("physical_bytes", s["stat_allocated_bytes"])
+            cache = s["physical_bytes"] if "physical_bytes" in s else s["apfs_unique_bytes"]
             host = s.get("combined_bytes", cache)
             logical = s["logical_bytes"] + s.get("native_logical", 0)
             require(cache > 0 and s["logical_bytes"] > 0, "empty compiler output")
@@ -183,6 +241,11 @@ def summary(samples):
             result[phase]["median_binary_bytes"] = median(s["binary_bytes"] for s in rows)
         if "wrapper_verify_seconds" in rows[0]:
             result[phase]["median_wrapper_verify_seconds"] = median(s["wrapper_verify_seconds"] for s in rows)
+        if "delta" in rows[0]:
+            values = [s["delta"] for s in rows]
+            result[phase]["median_delta"] = {
+                key: median(s[key] for s in values) for key, value in values[0].items() if type(value) is int}
+            result[phase]["median_changed_fraction"] = median(s["changed_bytes"] / s["bytes"] for s in values)
     edits = [s["helper"] for s in samples if "helper" in s]
     if edits:
         for field in ("metrics", "parts_ns"):
@@ -215,11 +278,14 @@ def comparison(trials, baseline, candidate):
 
 def run(args, root):
     builds = {}
+    delta = delta_layout() if args.delta_names else None
     for i, (name, tool) in enumerate(args.tools.items()):
-        work = root / f"b{i}"
+        work = root / ("b" + str(i).zfill(len(str(len(args.tools) - 1))))
         work.mkdir()
         child = argparse.Namespace(**vars(args), tool=tool)
         layout = SplitBuild if name in args.split_names else PairedBuild
+        if name in args.delta_names:
+            layout = delta
         builds[name] = layout(child, work)
         builds[name].prepare()
     require(len({b.original for b in builds.values()}) == 1, "different source entrypoints")
@@ -251,24 +317,29 @@ def run(args, root):
         trials[label] = dict(config=b.config, samples=b.samples, summary=summary(b.samples), verified=True)
         if isinstance(b, SplitBuild):
             trials[label]["layout"] = "native-binary"
+        elif label in args.delta_names:
+            trials[label].update(layout="delta-link", **b.scratch_summary())
+            for row in b.samples:
+                row.pop("sha256", None)
     return dict(verified=True, revision=args.revision, system=platform.mac_ver()[0], machine=platform.machine(),
                 rustc=sp.check_output([args.cargo.with_name("rustc"), "--version"], text=True).strip(),
                 jobs=args.jobs, incremental=args.incremental, edits=args.edits, objcopy_checked=True,
-                keep_debug_info=args.keep_debug_info, schedule=rounds, trials=trials,
+                keep_debug_info=args.keep_debug_info, edit_mode="synthetic-code-size" if args.varied_edits else "tag",
+                schedule=rounds, trials=trials,
                 comparisons=[comparison(trials, a, b) for a, b in combinations(builds, 2)])
 
 
-def candidates(values, split=()):
-    require(values or split, "supply at least one candidate")
+def candidates(values, split=(), delta=()):
+    require(values or split or delta, "supply at least one candidate")
     tools = {"native": None}
-    for is_split, group in ((False, values), (True, split)):
+    for wrapped, group in ((False, values), (True, split), (True, delta)):
         seen = set()
         for value in group:
             name, sep, path = value.partition("=")
             require(sep and re.fullmatch("[A-Za-z][A-Za-z0-9_-]{0,31}", name)
                     and name.lower() not in {k.lower() for k in tools}, "invalid or duplicate label")
-            if is_split and path == "native":
-                require(None not in seen, "duplicate split control")
+            if wrapped and path == "native":
+                require(None not in seen, "duplicate native control for this layout")
                 seen.add(None)
                 tools[name] = None
             else:
@@ -292,8 +363,12 @@ def parse_args(argv=None):
     parser.add_argument("--candidate", metavar="NAME=/abs/helper", default=[], action="append")
     parser.add_argument("--split-candidate", metavar="NAME=/abs/helper|native", default=[], action="append",
                         help="keep the executable on APFS with the optional link wrapper")
+    parser.add_argument("--delta-candidate", metavar="NAME=/abs/helper|native", default=[], action="append",
+                        help="publish changes to a clone of the prior executable")
+    parser.add_argument("--patch", type=Path, help="absolute patch executable for --delta-candidate")
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--edits", type=int, choices=range(1, 21), default=6)
+    parser.add_argument("--varied-edits", action="store_true", help="use synthetic code size edits")
     parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--keep-debug-info", action="store_true", help="disable stripping on the ottod binary only")
     parser.add_argument("--codec", choices=CODECS)
@@ -302,12 +377,18 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if not re.fullmatch("[0-9a-f]{40}", args.revision) or sys.platform != "darwin":
         parser.error("requires macOS and a full commit ID")
+    if bool(args.delta_candidate) != bool(args.patch):
+        parser.error("supply --patch and --delta-candidate together")
     try:
-        args.tools = candidates(args.candidate, args.split_candidate)
+        args.tools = candidates(args.candidate, args.split_candidate, args.delta_candidate)
         args.split_names = {item.partition("=")[0] for item in args.split_candidate}
+        args.delta_names = {item.partition("=")[0] for item in args.delta_candidate}
+        if args.delta_names:
+            from delta import patch_path
+            args.patch = patch_path(args.patch)
         for name in ("repo", "cargo", "registry", "scratch"):
             setattr(args, name, getattr(args, name).resolve(strict=True))
-    except (OSError, ValueError, RuntimeError, VerificationError) as exc:
+    except (ImportError, OSError, ValueError, RuntimeError, VerificationError) as exc:
         parser.error(str(exc))
     if not all(p.is_dir() for p in (args.repo, args.registry, args.scratch)):
         parser.error("expected source, registry and scratch directories")

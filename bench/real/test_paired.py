@@ -29,7 +29,7 @@ def counters(i):
 
 class LogicTests(unittest.TestCase):
     def test_full_cycles_balance_predecessors_and_positions(self):
-        for n in range(2, 11):
+        for n in range(2, 16):
             labels = list(range(n))
             repeats = 2 if n % 2 else 1
             rows = [paired.order(labels, i) for i in range(n * repeats)]
@@ -66,6 +66,32 @@ class LogicTests(unittest.TestCase):
             with self.assertRaises(VerificationError):
                 paired.check_log(log, phase, True)
 
+    def test_varied_probes_are_deterministic_and_check_all_generated_arms(self):
+        original = run.MAIN + "\n}"
+        counts = []
+        for index in range(21):  # The last tag is reserved for post-remount validation.
+            tag = f"edit-{index}"
+            src = paired.varied_revision(original, tag)
+            self.assertEqual(src, paired.varied_revision(original, tag))
+            arms = re.findall(r'(\d+) => \(value\.wrapping_mul\((\d+)\), b"([^"]+)"\.as_slice\(\)\)', src)
+            counts.append(len(arms))
+            self.assertIn(f"for i in 0..{len(arms)}usize", src)
+            self.assertIn("smartdisk_probe(std::hint::black_box(i), value)", src)
+            self.assertGreater(len({len(literal) for _, _, literal in arms}), 1)
+            result = 1
+            for i, (case, factor, literal) in enumerate(arms):
+                self.assertEqual(int(case), i)
+                result *= int(factor)
+                for byte in literal.encode("ascii"):
+                    result = (result + byte) & 0xffffffffffffffff
+            check = f"if value != {result}u64 {{ return ExitCode::FAILURE; }}"
+            self.assertLess(src.index(check), src.index(f'println!("{tag}");'))
+        self.assertEqual(counts[:6], [8, 256, 32, 512, 64, 128])
+        self.assertEqual(len(set(counts)), 21)
+        for tag in ('edit-0"bad', "edit-21"):
+            with self.assertRaises(VerificationError):
+                paired.varied_revision(original, tag)
+
     def test_pair_first_then_median(self):
         def trial(times):
             return dict(summary=dict(storage={}), samples=[dict(phase="edit", tag=f"edit-{i}", seconds=t, binary_bytes=10,
@@ -99,6 +125,16 @@ class LogicTests(unittest.TestCase):
             self.assertEqual(mixed.split_names, {"host", "rSplit"})
             self.assertEqual(mixed.tools["r"], mixed.tools["rSplit"])
             self.assertIsNone(mixed.tools["host"])
+            self.assertFalse(mixed.varied_edits)
+            delta = ["--delta-candidate", "local=native", "--delta-candidate", f"delta={base}/a"]
+            patch_flag = ["--patch", str(base / "cargo")]
+            parsed = paired.parse_args(opts + delta + patch_flag + ["--varied-edits"])
+            self.assertTrue(parsed.varied_edits)
+            self.assertEqual(parsed.delta_names, {"local", "delta"})
+            self.assertEqual(parsed.patch, base / "cargo")
+            for flags in (delta, patch_flag, delta + ["--patch", "relative"]):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    paired.parse_args(opts + flags)
             self.assertEqual(paired.candidates([], ["host=native"]), {"native": None, "host": None})
             for ordinary, split in (([], []), (["host=native"], []), ([], ["a=native", "b=native"]),
                                     ([f"r={base}/a"], ["R=native"]), ([], [f"a={base}/a", f"b={base}/a"])):
@@ -125,10 +161,11 @@ class TrialTests(unittest.TestCase):
                                     codec="lz4", block_kib=64, dedup="off", edits=2, revision="a"*40,
                                     options=["--codec", "lz4", "--block-kib", "64", "--dedup", "off"],
                                     tools=dict(native=None, rust=self.root / "rust", blood=self.root / "blood"),
-                                    split_names=set())
+                                    split_names=set(), delta_names=set(), varied_edits=False)
         self.now = 0
         self.events = []
         self.links = Counter()
+        self.prior_bytes = {}
         self.fault = None
         stack.enter_context(redirect_stderr(io.StringIO()))
         stack.enter_context(patch.object(run.Build, "prepare", self.prepare))
@@ -173,52 +210,73 @@ class TrialTests(unittest.TestCase):
         self.assertIn('strip = "none"', (Path(env["CARGO_HOME"]) / "config.toml").read_text())
         self.now += 3 if cwd.parent.name == "b0" else 5
         target = Path(env["CARGO_TARGET_DIR"])
-        if "--message-format=json" in cmd:
-            self.assertEqual(self.events[-1][1], "mount")
-            if self.fault == "republish":
-                self.links[target] += 1
-            artifact = dict(reason="compiler-artifact", target=dict(name="ottod", kind=["bin"]),
-                            fresh=self.fault != "recompile", executable=str(target / "debug/ottod"),
-                            package_id="fixture-private-source")
-            done = dict(reason="build-finished", success=True)
-            return SimpleNamespace(returncode=0, stdout="\n".join(map(json.dumps, (artifact, done))).encode())
         if cmd[1] == "test":
             stdout.write(b"test result: ok. 42 passed; 0 failed\n")
             return
         binary = target / "debug/ottod"
         binary.parent.mkdir(parents=True, exist_ok=True)
-        edited = re.search("edit-[0-9]+", (cwd / "crates/ottod/src/main.rs").read_text())
+        source = (cwd / "crates/ottod/src/main.rs").read_text()
+        edited = re.search("edit-[0-9]+", source)
         contents = edited[0] if edited else "plain"
-        if not binary.exists() or binary.read_text() != contents:
+        if edited:
+            generate = paired.varied_revision if self.args.varied_edits else run.revision
+            self.assertEqual(source, generate(run.MAIN + "\n}", contents))
+        fresh = binary.exists() and binary.read_text() == contents
+        if not fresh:
+            self.prior_bytes[target] = binary.stat().st_size if binary.exists() else 0
             binary.write_text(contents)
-            link = LINK
             if "RUSTC_WORKSPACE_WRAPPER" in env:
                 self.links[target] += 1
+        if "--message-format=json" in cmd:
+            self.assertEqual(self.events[-1][1], "mount")
+            if self.fault == "republish":
+                self.links[target] += 1
+            artifact = dict(reason="compiler-artifact", target=dict(name="ottod", kind=["bin"]),
+                            fresh=fresh and self.fault != "recompile", executable=str(target / "debug/ottod"),
+                            package_id="fixture-private-source")
+            done = dict(reason="build-finished", success=True)
+            return SimpleNamespace(returncode=0, stdout="\n".join(map(json.dumps, (artifact, done))).encode())
+        if not fresh:
+            link = LINK
+            if "RUSTC_WORKSPACE_WRAPPER" in env:
                 link = link.replace(b"`/private", b"`/bench/wrapper.sh /private")
             stdout.write(link + b"`\n")
 
     def execute(self, cmd, **kwargs):
         self.now += 7
-        if cmd[1] == "-B":
-            action, target, intermediate, name = cmd[3:]
+        if cmd[1] in ("-B", "-I"):
+            action, target, intermediate, name = cmd[-4:]
+            delta = cmd[1] == "-I"
             self.assertEqual(name, "ottod")
             if action == "--init":
                 target.mkdir()
                 intermediate.mkdir()
+                if delta:
+                    Path(kwargs["env"]["SMARTDISK_DELTA_SCRATCH"]).mkdir()
                 (intermediate / "cache").write_bytes(b"mock-cache")
                 return b""
-            self.assertEqual(action, "--verify")
-            return json.dumps(dict(verified=True, generation=self.links[target], same_inode=True,
-                                   sha256=f"{self.links[target]:064x}")).encode()
+            self.assertIn(action, ("--verify", "--verify-cargo") if delta else ("--verify",))
+            data = dict(verified=True, generation=self.links[target], same_inode=True, sha256=f"{self.links[target]:064x}")
+            if delta:
+                from deltalink.wrapper import PATCH_COUNTS, STAGE_COUNTS
+                size = (target / "debug/ottod").stat().st_size
+                prior = self.prior_bytes[target]
+                measurement = dict.fromkeys(PATCH_COUNTS + STAGE_COUNTS, 1)
+                measurement.update(verified=True, cloned=bool(prior), old_bytes=prior, bytes=size,
+                                   changed_bytes=2 if prior else size, native_final_bytes=0,
+                                   native_peak_bytes=20, native_peak_allocated_bytes=4096, path=str(target))
+                data.update(binary_bytes=size, delta=measurement)
+            return json.dumps(data).encode()
         if cmd[1] == "--version":
             return "rustc fixture"
         if cmd[1] == "prewarm-exec":
             return b""
         self.assertEqual(cmd[1], "smartdisk-benchmark")
-        return b"old" if self.fault == "stale" else cmd[0].read_bytes()
+        return b"old" if self.fault == "stale" else cmd[0].read_bytes() + b"\n"
 
     def test_timing_scope_and_two_verified_remounts(self):
         report = paired.run(self.args, self.root)
+        self.assertEqual(report["edit_mode"], "tag")
         self.assertNotIn(str(self.root), json.dumps(report))
         self.assertNotIn("private_path", json.dumps(report))
         self.assertEqual(len(report["comparisons"]), 3)
@@ -236,6 +294,32 @@ class TrialTests(unittest.TestCase):
                 reads = [s["sha256"] for s in trial["samples"] if s["phase"] in ("readback", "reread")]
                 self.assertEqual(len(reads), 2)
                 self.assertEqual(*reads)
+
+    def test_varied_delta_with_split_control_and_remount(self):
+        self.args.patch = self.root / "mock-patch"
+        self.args.patch.touch(mode=0o700)
+        self.args.tools.update(local=None, delta=self.args.tools["rust"], host=None)
+        self.args.delta_names = {"local", "delta"}
+        self.args.split_names = {"host"}
+        self.args.varied_edits = True
+        report = paired.run(self.args, self.root)
+        self.assertNotIn(str(self.root), json.dumps(report))
+        self.assertEqual(report["edit_mode"], "synthetic-code-size")
+        self.assertEqual(len(report["comparisons"]), 15)
+        for label, trial in report["trials"].items():
+            edits = [s for s in trial["samples"] if s["phase"] == "edit"]
+            self.assertEqual([s["synthetic_arms"] for s in edits], [8, 256])
+            if label in self.args.delta_names:
+                self.assertEqual(trial["layout"], "delta-link")
+                self.assertEqual((trial["native_peak_bytes"], trial["native_final_bytes"]), (20, 0))
+                self.assertNotIn("sha256", json.dumps(trial))
+                self.assertEqual(trial["summary"]["edit"]["median_changed_fraction"], 2 / 6)
+                self.assertTrue(all(s["delta"]["cloned"] for s in edits))
+        mounted = report["trials"]["delta"]
+        self.assertEqual(mounted["summary"]["storage"]["tested"]["host_bytes"], 100)
+        phases = [s["phase"] for s in mounted["samples"] if s["phase"].startswith("reopen-")]
+        self.assertEqual(phases, ["reopen-reuse", "reopen-edit", "reopen-warm", "reopen-restore"])
+        self.assertFalse(any(self.root.glob("*/delta-scratch")))
 
     def test_mixed_layouts_compare_both_locations_and_require_post_mount_reuse(self):
         self.args.tools.update(host=None, split=self.args.tools["rust"])
