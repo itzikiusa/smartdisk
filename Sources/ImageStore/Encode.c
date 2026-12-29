@@ -18,8 +18,9 @@ typedef struct {
 int32_t sd_store_block(uint64_t context, uint64_t slot, const uint8_t *data, size_t length) {
     SDCallback *target = (SDCallback *)(uintptr_t)context;
     if (!target) return 0;
-    if (!target->encoder)
+    if (target->kind == SD_STORE)
         return sdi_save_block((SDImageStore *)target, slot, data, length, NULL);
+    if (target->kind != SD_ENCODER) return 0;
 
     // A lane encodes a one-block image. The ABI may return only the unchanged
     // input, the caller's packed buffer or a hole. Never retain engine pointers.
@@ -36,15 +37,15 @@ int32_t sd_store_block(uint64_t context, uint64_t slot, const uint8_t *data, siz
 int32_t sd_store_original(uint64_t context, uint64_t slot, const uint8_t *data, size_t length) {
     SDCallback *target = (SDCallback *)(uintptr_t)context;
     if (!target || !data) return 0;
-    if (target->encoder) {
+    if (target->kind == SD_ENCODER) {
         Encoder *job = (Encoder *)target;
         if (length != job->buffers->block_bytes || data != job->input) return 0;
         job->fallback = true;
-    } else {
+    } else if (target->kind == SD_STORE) {
         SDImageStore *s = (SDImageStore *)target;
         if (length != s->config.block_size) return 0;
         s->counters.encoding_fallbacks++;
-    }
+    } else return 0;
     return sd_store_block(context, slot, data, length);
 }
 
@@ -79,7 +80,7 @@ int sdi_encode_request(SDImageStore *s, uint64_t off, const uint8_t *src, size_t
             SDImageBuffers *b = i ? &s->parallel[i - 1] : &s->buffers;
             if (!b->workspace && sd_buffers_create(b, size, s->config.policy))
                 return serial(s, off, src, length);
-            jobs[i] = (Encoder){.callback = {true}, .buffers = b, .input = src + i * size,
+            jobs[i] = (Encoder){.callback = {SD_ENCODER}, .buffers = b, .input = src + i * size,
                                 .policy = s->config.policy};
         }
         dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, jobs, encode_one);

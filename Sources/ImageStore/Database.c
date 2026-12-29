@@ -346,7 +346,8 @@ int sdi_check_manifest(SDImageStore *s) {
     return error;
 }
 
-static int32_t fetch_locked(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t capacity) {
+static int32_t fetch_locked(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t capacity,
+                            SDHash *expected) {
     if (!dst || capacity < s->config.block_size || slot >= s->config.capacity / s->config.block_size) return -1;
     sqlite3_stmt *st = s->statements[FETCH];
     int rc = sqlite3_bind_int64(st, 1, (sqlite3_int64)slot);
@@ -366,20 +367,19 @@ static int32_t fetch_locked(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t
     const void *seal = blob(st, 2, 32);
     uint8_t actual[CC_SHA256_DIGEST_LENGTH];
     if (n <= 0 || (uint32_t)n > s->config.block_size || !data || !digest ||
-        !seal || memcmp(CC_SHA256(data, (CC_LONG)n, actual), digest, sizeof(actual)) != 0 ||
-        memcmp(block_hash(s->header, slot, actual).bytes, seal, 32) != 0) {
+        !seal || memcmp(block_hash(s->header, slot, digest).bytes, seal, 32) != 0 ||
+        (!expected && (!CC_SHA256(data, (CC_LONG)n, actual) || memcmp(actual, digest, sizeof(actual))))) {
         s->callback_error = sdi_failure(s, SDI_INTEGRITY, EILSEQ);
         return finish(st, -1);
     }
+    if (expected) memcpy(expected->bytes, digest, sizeof(expected->bytes));
     memcpy(dst, data, (size_t)n);
     return finish(st, n);
 }
 
-int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t capacity) {
-    if (!context || ((SDCallback *)(uintptr_t)context)->encoder) return -1;
-    SDImageStore *s = (SDImageStore *)(uintptr_t)context;
+int32_t sdi_fetch_record(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t capacity, SDHash *expected) {
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    int32_t result = fetch_locked(s, slot, dst, capacity);
+    int32_t result = fetch_locked(s, slot, dst, capacity, expected);
     s->counters.fetch_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     return result;
 }

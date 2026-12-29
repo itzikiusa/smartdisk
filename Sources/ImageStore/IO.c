@@ -108,8 +108,7 @@ int sdi_read_locked(SDImageStore *s, uint64_t off, void *dst, size_t size) {
     int error = batch_state(s, 0);
     if (!error) {
         s->callback_error = 0;
-        int ok = sd_buffered_read(&s->buffers, (uintptr_t)s, s->config.capacity, s->config.block_size,
-                                  off, dst, size, s->config.policy);
+        int ok = sdi_decode_request(s, off, dst, size);
         if (ok != 1) error = s->callback_error ? s->callback_error : sdi_failure(s, SDI_ENGINE, EIO);
         error = batch_state(s, error);
     }

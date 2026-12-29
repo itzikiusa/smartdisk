@@ -89,11 +89,12 @@ int sd_transport_mount(SDTransport *s, const char *directory) {
     int err = validate_directory(directory, s->directory);
     if (err) return err;
     char options[256], endpoint[sizeof s->export_path + 16];
-    // Cap read-ahead at 1 MiB so sparse APFS metadata reads do not decode
-    // pages of unrelated content. Use client-local locks for DiskImages.
+    // One 512 KiB read ahead limits extra decoding on sparse APFS lookups.
+    // Keep writes at 1 MiB to avoid fragmenting linker output. DiskImages
+    // uses client-local locks.
     snprintf(options, sizeof options,
              "vers=3,tcp,inet,locallocks,noquota,nobrowse,nosuid,nodev,noexec,retrycnt=0,"
-             "readahead=1,rwsize=%u,port=%u,mountport=%u", (unsigned)SD_PAYLOAD, s->port, s->port);
+             "readahead=1,rsize=524288,wsize=%u,port=%u,mountport=%u", (unsigned)SD_PAYLOAD, s->port, s->port);
     snprintf(endpoint, sizeof endpoint, "127.0.0.1:%s", s->export_path);
     char *args[] = {"/sbin/mount_nfs", "-o", options, endpoint, s->directory, NULL};
     s->attempted = true;

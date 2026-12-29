@@ -111,6 +111,8 @@ A zero block becomes a hole. An incompressible block stays raw. SmartDisk/3 comp
 
 When compression produces a new stream that fails its byte check, both engines discard the stream and store the original block with the usual storage checksum. The mounted helper counts these attempts in `metrics.encoding_fallbacks`. An existing compressed record that fails verification still prevents the read or partial edit. See the [build incident and regression checks](docs/INTEGRITY.md).
 
+For reads spanning two or more blocks of at least 32 KiB, the helper can verify and decode up to four records at once. The owner checks the allocation map and slot binding and copies the records out of SQLite in order. Each worker verifies the stored payload and checks the entire decoded block before copying the requested bytes. The helper reuses its write buffers. A short read, verification pass or partial overwrite can still use the serial path. [Read measurements](bench/live_read/) compare mapped allocation, scattered access, repeated scans and a separate scan after remount.
+
 ### Limits and recovery
 
 - Virtual capacity is a ceiling. Actual available storage depends on free host space. The store checks a reserve of 2 GiB or 5% of the host volume, whichever is smaller, before starting a batch. Other apps can still exhaust free space.
