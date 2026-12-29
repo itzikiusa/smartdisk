@@ -80,6 +80,72 @@ final class VerifiedCopyTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: executable), payload)
     }
 
+    func testCompareExistingCopyReadsThePreviewBytesAgainWithoutChangingFiles() throws {
+        let (src, dst, fd) = try fixture()
+        let sub = try folder(src, "δοκιμή")
+        try Data().write(to: sub.appendingPathComponent("a.rs"))
+        try Data(repeating: 0x52, count: 820003).write(to: sub.appendingPathComponent("b.rs"))
+        let entries = try Inspector().inspect(src, enabled: ["development"], collectManifest: true).manifest
+        XCTAssertEqual(entries.count, 3)
+        try VerifiedCopy.copy(from: src, files: entries, toDirectoryFD: fd, name: "Verified")
+        let progress = Mutex<[Int]>([])
+        try VerifiedCopy.compare(files: entries, inDirectoryFD: fd, name: "Verified") { i in
+            progress.withLock { $0.append(i) }
+        }
+        XCTAssertEqual(progress.withLock { $0 }, [1, 2, 3])
+        let copy = dst.appendingPathComponent("Verified/input.rs")
+        let modified = Data("late".utf8)
+        try modified.write(to: copy)
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: entries, inDirectoryFD: fd, name: "Verified"))
+        XCTAssertEqual(try Data(contentsOf: copy), modified)
+        XCTAssertEqual(try Data(contentsOf: src.appendingPathComponent("input.rs")), bytes)
+        XCTAssertEqual(try names(dst), ["Verified"])
+    }
+
+    func testComparisonRejectsOtherEntriesLinksAndMissingCopies() throws {
+        let (src, dst, fd) = try fixture()
+        let files = [record()]
+        for name in ["Missing", ".hidden", "../source", "", "a/b"] {
+            XCTAssertThrowsError(try VerifiedCopy.compare(files: files, inDirectoryFD: fd, name: name))
+        }
+        XCTAssertTrue(try names(dst).isEmpty)
+        let manager = FileManager.default
+        try manager.createSymbolicLink(at: dst.appendingPathComponent("Link"), withDestinationURL: src)
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: files, inDirectoryFD: fd, name: "Link"))
+        let copied = try folder(dst, "Extra")
+        try bytes.write(to: copied.appendingPathComponent("input.rs"))
+        try Data().write(to: copied.appendingPathComponent("extra"))
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: files, inDirectoryFD: fd, name: "Extra"))
+        let original = src.appendingPathComponent("input.rs")
+        let linked = try folder(dst, "Linked").appendingPathComponent("input.rs")
+        try manager.createSymbolicLink(at: linked, withDestinationURL: original)
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: files, inDirectoryFD: fd, name: "Linked"))
+        let alias = try folder(dst, "Shared").appendingPathComponent("input.rs")
+        try manager.linkItem(at: original, to: alias)
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: files, inDirectoryFD: fd, name: "Shared"))
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+    }
+
+    func testComparisonRefusesTheOriginalAndDetectsLateReplacements() throws {
+        let (src, dst, fd) = try fixture()
+        let entries = try Inspector().inspect(src, enabled: ["development"], collectManifest: true).manifest
+        let root = open(src.deletingLastPathComponent().path, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)
+        XCTAssertGreaterThanOrEqual(root, 0)
+        defer { close(root) }
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: entries, inDirectoryFD: root, name: "source"))
+        try VerifiedCopy.copy(from: src, files: entries, toDirectoryFD: fd, name: "Check")
+        let replacement = Data("text".utf8)
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: entries, inDirectoryFD: fd, name: "Check") { _ in
+            do { try replacement.write(to: dst.appendingPathComponent("Check/input.rs"), options: .atomic) }
+            catch { XCTFail(error.localizedDescription) }
+        })
+        XCTAssertThrowsError(try VerifiedCopy.compare(files: entries, inDirectoryFD: fd, name: "Check") { _ in
+            do { try FileManager.default.moveItem(at: dst.appendingPathComponent("Check"), to: dst.appendingPathComponent("Renamed")) }
+            catch { XCTFail(error.localizedDescription) }
+        })
+        try VerifiedCopy.compare(files: entries, inDirectoryFD: fd, name: "Renamed")
+    }
+
     func testPreflightRejectsUnsafeNamesAndPaths() throws {
         let (src, dst, fd) = try fixture()
         for path in ["", ".", "..", "../input.rs", "sub/../input.rs", "sub//name", "name/", "/absolute",

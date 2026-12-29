@@ -185,6 +185,12 @@ final class CopyPlanTests: XCTestCase, @unchecked Sendable {
             }
             await refuse(files, name: "Offline")
             do {
+                _ = try await client.compare(files: files, in: store, name: "Verified")
+                XCTFail("Comparison fell through to an offline folder")
+            } catch {
+                XCTAssertFalse(manager.fileExists(atPath: store.appendingPathComponent("Volume/Verified").path))
+            }
+            do {
                 let mounted = try await helper.run(.mount, in: store)
                 XCTAssertTrue(mounted.accepts(policy))
                 await refuse(report.manifest.filter { $0.policy != policy }, name: "Wrong settings")
@@ -204,6 +210,13 @@ final class CopyPlanTests: XCTestCase, @unchecked Sendable {
                 let verified = try await helper.run(.verify, in: store)
                 XCTAssertTrue(verified.canMount)
                 _ = try await helper.run(.mount, in: store)
+                let compared = try await client.compare(files: files, in: store, name: "Verified")
+                XCTAssertEqual(compared.path, output.path)
+                do {
+                    _ = try await client.compare(files: report.manifest.filter { $0.policy != policy },
+                                                 in: store, name: "Verified")
+                    XCTFail("Comparison accepted the wrong volume policy")
+                } catch { XCTAssertTrue(manager.fileExists(atPath: output.path)) }
                 for (name, original) in content {
                     XCTAssertEqual(try Data(contentsOf: source.appendingPathComponent(name)), original)
                     let copy = output.appendingPathComponent(name)

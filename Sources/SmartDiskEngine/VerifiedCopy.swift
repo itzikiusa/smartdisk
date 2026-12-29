@@ -11,14 +11,11 @@ import Foundation
 /// times and download quarantine are copied. Ownership, ACLs, other attributes,
 /// resource forks, sparse layout and hard-link relationships are not replicated.
 public enum VerifiedCopy {
-    public static func copy(
-        from source: URL, files: [InspectedFile], toDirectoryFD fd: Int32, name: String,
-        progress: @Sendable (Int) -> Void = { _ in }
-    ) throws {
+    private static func expectedTree(_ files: [InspectedFile], name: String) throws -> Layout {
         try Task.checkCancellation()
-        guard StorageRules.accepts(source), valid(name), !name.hasPrefix("."),
+        guard valid(name), !name.hasPrefix("."),
               name == name.trimmingCharacters(in: .whitespacesAndNewlines),
-              let first = files.first else { throw Failure("Choose files and a new folder name.") }
+              let first = files.first else { throw Failure("Choose files and a folder name.") }
         var layout = Layout()
         for file in files {
             try Task.checkCancellation()
@@ -28,6 +25,15 @@ public enum VerifiedCopy {
             try layout.insert(file.relativePath)
         }
         layout.paths.removeAll(keepingCapacity: false)
+        return layout
+    }
+
+    public static func copy(
+        from source: URL, files: [InspectedFile], toDirectoryFD fd: Int32, name: String,
+        progress: @Sendable (Int) -> Void = { _ in }
+    ) throws {
+        let layout = try expectedTree(files, name: name)
+        guard StorageRules.accepts(source) else { throw changed }
         var root = stat(), volume = statfs()
         guard lstat(source.path, &root) == 0, isLocalEntry(root, S_IFDIR) else { throw changed }
         let input = try descriptor(Darwin.open(source.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY))
@@ -127,6 +133,60 @@ public enum VerifiedCopy {
             let detail = error is CancellationError ? "Copy cancelled." : error.localizedDescription
             throw Failure("\(detail) The copy was not published. Check the hidden folder \(staging) on the volume.")
         }
+    }
+
+    /// Recheck an existing published tree, including after a remount. Only the
+    /// preview supplies expected file hashes. This never adopts, updates or
+    /// repairs a destination. Its result covers membership and file bytes.
+    public static func compare(
+        files: [InspectedFile], inDirectoryFD fd: Int32, name: String,
+        progress: @Sendable (Int) -> Void = { _ in }
+    ) throws {
+        let layout = try expectedTree(files, name: name)
+        let target = try information(fd)
+        var volume = statfs()
+        guard isLocalEntry(target, S_IFDIR), fstatfs(fd, &volume) == 0,
+              volume.f_flags & UInt32(MNT_LOCAL) != 0 else { throw changed }
+        let folder = try entry(fd, name)
+        guard folder.st_dev == target.st_dev, isPrivateDirectory(folder) else { throw changed }
+        let pinned = try descriptor(openat(fd, name, directoryFlags))
+        defer { close(pinned) }
+        guard same(folder, try information(pinned)) else { throw changed }
+        try layout.verify(pinned, device: folder.st_dev)
+
+        var checked: [stat] = []
+        var buffer = [UInt8](repeating: 0, count: 256 * 1024)
+        for file in files {
+            try Task.checkCancellation()
+            let parts = components(file.relativePath)
+            let directory = try parent(pinned, parts, device: folder.st_dev)
+            defer { close(directory) }
+            let leaf = parts.last!
+            let before = try entry(directory, leaf)
+            guard isLocalEntry(before, S_IFREG), before.st_dev == folder.st_dev,
+                  before.st_nlink == 1, before.st_size == file.logicalBytes,
+                  !file.isOriginal(before) else { throw changed }
+            let reader = try descriptor(openat(directory, leaf, readFlags))
+            defer { close(reader) }
+            guard unchanged(before, try information(reader)) else { throw changed }
+            try stream(file, input: reader, output: nil, buffer: &buffer)
+            guard unchanged(before, try information(reader)) else { throw changed }
+            checked.append(before)
+            progress(checked.count)
+        }
+
+        // Revisit early entries after the slowest file finishes. Replacing a
+        // directory must not silently turn a pinned read into a success.
+        try layout.verify(pinned, device: folder.st_dev)
+        for (file, before) in zip(files, checked) {
+            try Task.checkCancellation()
+            let parts = components(file.relativePath)
+            let directory = try parent(pinned, parts, device: folder.st_dev)
+            defer { close(directory) }
+            guard unchanged(before, try entry(directory, parts.last!)) else { throw changed }
+        }
+        let final = try entry(fd, name)
+        guard same(folder, final), isPrivateDirectory(final) else { throw changed }
     }
 
     private struct Failure: LocalizedError {

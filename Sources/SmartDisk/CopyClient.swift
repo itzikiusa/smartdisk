@@ -19,28 +19,53 @@ struct CopyClient: Sendable {
 
     func copy(from source: URL, files: [InspectedFile], to store: URL, name: String,
               progress: @Sendable (Int) -> Void = { _ in }) async throws -> URL {
+        try await perform(.publish(source), files: files, store: store, name: name, progress: progress)
+    }
+
+    func compare(files: [InspectedFile], in store: URL, name: String,
+                 progress: @Sendable (Int) -> Void = { _ in }) async throws -> URL {
+        try await perform(.compare, files: files, store: store, name: name, progress: progress)
+    }
+
+    private enum Action { case publish(URL), compare }
+
+    private func perform(_ action: Action, files: [InspectedFile], store: URL, name: String,
+                         progress: @Sendable (Int) -> Void) async throws -> URL {
         guard let policy = files.first?.policy, VolumeLocation.validName(name) else {
-            throw VolumeError(message: "Choose files and a new folder name.")
+            throw VolumeError(message: "Choose files and a folder name.")
         }
         try Task.checkCancellation()
         let status = try await helper.run(.status, in: store)
         guard status.accepts(policy) else {
             throw VolumeError(message: "Match the extension, codec, block size and deduplication setting of the mounted volume.")
         }
-        let input = try Self.physicalDirectory(source)
         let fd = open(status.mountpoint, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY)
         guard fd >= 0 else { throw Self.mountChanged }
         defer { close(fd) }
         let current = try await helper.run(.status, in: store)
         try Self.check(fd, status: current, expected: status, policy: policy)
-        try VerifiedCopy.copy(from: input, files: files, toDirectoryFD: fd, name: name, progress: progress)
-        // A published directory must never be reported as a partial staging
-        // directory, including when the user cancels during the final flush.
-        do {
-            let saved = try await helper.run(.checkpoint, in: store)
-            try Self.check(fd, status: saved, expected: status, policy: policy)
-        } catch {
-            throw VolumeError(message: "The new folder “\(name)” was created, but its checkpoint is unconfirmed. Keep the originals. Eject and verify before use. \(error.localizedDescription)")
+        switch action {
+        case .publish(let source):
+            let input = try Self.physicalDirectory(source)
+            try VerifiedCopy.copy(from: input, files: files, toDirectoryFD: fd, name: name, progress: progress)
+            // A published directory must never be reported as a partial staging
+            // directory, including when the user cancels during the final flush.
+            do {
+                let saved = try await helper.run(.checkpoint, in: store)
+                try Self.check(fd, status: saved, expected: status, policy: policy)
+            } catch {
+                throw VolumeError(message: "The new folder “\(name)” was created, but its checkpoint is unconfirmed. Keep the originals. Eject and verify before use. \(error.localizedDescription)")
+            }
+        case .compare:
+            do {
+                try VerifiedCopy.compare(files: files, inDirectoryFD: fd, name: name, progress: progress)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw VolumeError(message: "Couldn’t confirm this copy matches the preview. Keep the originals. Check the folder name and selection. \(error.localizedDescription)")
+            }
+            let last = try await helper.run(.status, in: store)
+            try Self.check(fd, status: last, expected: status, policy: policy)
         }
         return URL(fileURLWithPath: status.mountpoint, isDirectory: true).appendingPathComponent(name, isDirectory: true)
     }

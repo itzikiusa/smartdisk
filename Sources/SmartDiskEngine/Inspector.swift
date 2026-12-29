@@ -43,6 +43,10 @@ public struct InspectedFile: Equatable, Sendable {
     func matchesSource(root: stat, file: stat) -> Bool {
         revision == nil || revision == SourceRevision(root: root, file: file)
     }
+
+    func isOriginal(_ file: stat) -> Bool {
+        revision?.device == file.st_dev && revision?.inode == file.st_ino
+    }
 }
 
 private struct SourceRevision: Equatable, Sendable {

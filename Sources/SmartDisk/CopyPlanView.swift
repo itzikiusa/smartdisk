@@ -52,6 +52,8 @@ struct CopyPlanView: View {
     @State private var search = ""
     @State private var destination = ""
     @State private var name: String
+    @State private var existingName = ""
+    @State private var comparing = false
     @State private var confirmed = false
     @State private var copied = 0
     @State private var task: Task<URL, Error>?
@@ -73,23 +75,34 @@ struct CopyPlanView: View {
     private var filtered: Bool { !search.isEmpty }
     private var busy: Bool { task != nil }
     private var policy: StoragePolicy { selection.group.policy }
+    private var folderName: String { comparing ? existingName : name }
+    private var canStart: Bool {
+        (comparing || confirmed) && !destination.isEmpty && selection.count > 0 && VolumeLocation.validName(folderName)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Copy selected files").font(.title2.bold())
+            Text(comparing ? "Compare existing copy" : "Copy selected files").font(.title2.bold())
             Text(selection.group.source.path).truncationMode(.middle).lineLimit(1).foregroundStyle(.secondary)
                 .help(selection.group.source.path)
             if let folder {
-                Label("Verified \(selection.count) files and completed the volume checkpoint.", systemImage: "checkmark.circle")
+                Label(comparing ? "\(selection.count) files match the preview." :
+                        "Verified \(selection.count) files and completed the volume checkpoint.", systemImage: "checkmark.circle")
                     .foregroundStyle(.green)
                 Text(folder.path).textSelection(.enabled)
-                Text("The originals still occupy space. Keep an independent backup.").foregroundStyle(.secondary)
+                Text(comparing ? "The file list and contents matched. Keep an independent backup." :
+                        "Keep the originals. After remounting, use Compare existing copy to check these files again.")
+                    .foregroundStyle(.secondary)
                 HStack {
                     Spacer()
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
                     Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
                 }
             } else {
+                Picker("Action", selection: $comparing) {
+                    Text("New copy").tag(false)
+                    Text("Compare existing copy").tag(true)
+                }.pickerStyle(.segmented).disabled(busy)
                 if !busy { fileList }
                 settings.disabled(busy)
                 if let failure {
@@ -103,8 +116,10 @@ struct CopyPlanView: View {
         }
         .padding(22).frame(width: 650, alignment: .leading)
         .interactiveDismissDisabled(busy)
-        .onChange(of: selection.omitted) { confirmed = false }
-        .onChange(of: destination) { confirmed = false }
+        .onChange(of: selection.omitted) { reset() }
+        .onChange(of: destination) { reset() }
+        .onChange(of: comparing) { reset() }
+        .onChange(of: folderName) { failure = nil }
     }
 
     private var fileList: some View {
@@ -153,12 +168,18 @@ struct CopyPlanView: View {
                 }.lineLimit(1).truncationMode(.middle).help(destination)
                 Button("Other…", action: choose)
             }
-            TextField("New folder", text: $name).textFieldStyle(.roundedBorder)
-            Text("Only a mounted volume with these settings can receive this copy. Files keep their relative paths. The originals stay in place, so the copy uses extra space.")
-                .fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
-            Text("Copy checks file contents. ACLs, resource forks, most extended attributes, sparse layouts and hard links are omitted. Use a standalone backup for databases.")
-                .fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
-            Toggle("I’ve stopped writes to these files and have a backup.", isOn: $confirmed).toggleStyle(.checkbox)
+            if comparing {
+                TextField("Existing folder on the volume", text: $existingName).textFieldStyle(.roundedBorder)
+                Text("Select the same files and enter the original copy’s folder name. SmartDisk reads every file and checks its contents against the preview. Extra or missing files also fail the check.")
+                    .fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
+            } else {
+                TextField("New folder", text: $name).textFieldStyle(.roundedBorder)
+                Text("Only a mounted volume with these settings can receive this copy. Files keep their relative paths. The originals stay in place, so the copy uses extra space.")
+                    .fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
+                Text("Copy checks file contents. ACLs, resource forks, most extended attributes, sparse layouts and hard links are omitted. Use a standalone backup for databases.")
+                    .fixedSize(horizontal: false, vertical: true).font(.callout).foregroundStyle(.secondary)
+                Toggle("I’ve stopped writes to these files and have a backup.", isOn: $confirmed).toggleStyle(.checkbox)
+            }
         }
     }
 
@@ -166,16 +187,22 @@ struct CopyPlanView: View {
         HStack {
             if let task {
                 ProgressView().controlSize(.small)
-                Text(copied == selection.count ? "Verifying and flushing…" : "Copied \(copied) of \(selection.count) files")
+                if comparing {
+                    Text("Checked \(copied) of \(selection.count) files")
+                } else {
+                    Text(copied == selection.count ? "Verifying and flushing…" : "Copied \(copied) of \(selection.count) files")
+                }
                 Spacer()
                 Button("Stop") { task.cancel() }.keyboardShortcut(.cancelAction)
             } else {
-                if !VolumeLocation.validName(name) { Text("Choose a valid new folder name.").foregroundStyle(.red) }
+                if !folderName.isEmpty && !VolumeLocation.validName(folderName) {
+                    Text("Enter a valid folder name.").foregroundStyle(.red)
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Copy and verify", action: start)
+                Button(comparing ? "Compare files" : "Copy and verify", action: start)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!confirmed || destination.isEmpty || selection.count == 0 || !VolumeLocation.validName(name))
+                    .disabled(!canStart)
             }
         }
     }
@@ -193,20 +220,29 @@ struct CopyPlanView: View {
         if panel.runModal() == .OK, let url = panel.url { destination = url.path }
     }
 
+    private func reset() {
+        failure = nil
+        confirmed = false
+    }
+
     private func start() {
-        guard !busy, confirmed else { return }
+        guard !busy, canStart else { return }
         failure = nil
         copied = 0
         let files = selection.selected
         let progress: @MainActor @Sendable (Int) -> Void = { copied = $0 }
         let source = selection.group.source, target = URL(fileURLWithPath: destination, isDirectory: true)
-        let name = name
+        let name = folderName, compareOnly = comparing
         let worker = Task.detached(priority: .utility) {
-            try await CopyClient().copy(from: source, files: files, to: target, name: name) { n in
+            let update: @Sendable (Int) -> Void = { n in
                 if n == 1 || n % 64 == 0 || n == files.count {
                     Task { @MainActor in progress(n) }
                 }
             }
+            if compareOnly {
+                return try await CopyClient().compare(files: files, in: target, name: name, progress: update)
+            }
+            return try await CopyClient().copy(from: source, files: files, to: target, name: name, progress: update)
         }
         task = worker
         Task {
