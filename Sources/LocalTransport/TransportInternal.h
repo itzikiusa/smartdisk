@@ -12,7 +12,9 @@
 #include <time.h>
 
 enum {
-    SD_PAYLOAD = 256 * 1024,
+    // A large link can otherwise arrive as thousands of short, partly
+    // aligned writes. Keep the negotiated transfer and both RPC bounds tied.
+    SD_PAYLOAD = 1024 * 1024,
     SD_MAX_RPC = SD_PAYLOAD + 4096,
     SD_HANDLE = 32,
     SD_SECRET = 24,

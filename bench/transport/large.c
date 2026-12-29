@@ -304,6 +304,7 @@ static void tcp(Fixture *f) {
     atomic_store(&s->serving_image, true);
     int first = peer(s);
     write_request(f, s, 30, SD_PAYLOAD, 2, 0x11);
+    assert(MAX_FRAGMENTS >= (f->length + 4095) / 4096);
     send_record(first, f, MAX_FRAGMENTS);
     expect_marker(first, 24 + SD_WRITE_REPLY);
     close(first); // Lose the result after execution, before reading its body.

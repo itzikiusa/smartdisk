@@ -10,7 +10,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-enum { CLIENTS = 12, MAX_FRAGMENTS = 128 };
+// Allow a maximum-size record in 4 KiB fragments, including its RPC header.
+// Count even empty fragments so the worker can always reject an endless chain.
+enum { CLIENTS = 12, MAX_FRAGMENTS = (SD_MAX_RPC + 4095) / 4096 };
 
 typedef struct {
     uint8_t input[SD_MAX_RPC], output[4 + SD_MAX_RPC];

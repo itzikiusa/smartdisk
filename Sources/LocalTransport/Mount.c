@@ -93,7 +93,7 @@ int sd_transport_mount(SDTransport *s, const char *directory) {
     // pages of unrelated content. Use client-local locks for DiskImages.
     snprintf(options, sizeof options,
              "vers=3,tcp,inet,locallocks,noquota,nobrowse,nosuid,nodev,noexec,retrycnt=0,"
-             "readahead=4,rwsize=%u,port=%u,mountport=%u", (unsigned)SD_PAYLOAD, s->port, s->port);
+             "readahead=1,rwsize=%u,port=%u,mountport=%u", (unsigned)SD_PAYLOAD, s->port, s->port);
     snprintf(endpoint, sizeof endpoint, "127.0.0.1:%s", s->export_path);
     char *args[] = {"/sbin/mount_nfs", "-o", options, endpoint, s->directory, NULL};
     s->attempted = true;

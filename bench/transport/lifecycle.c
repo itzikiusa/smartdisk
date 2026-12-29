@@ -64,7 +64,7 @@ static int spawn_helper(pid_t *pid, const char *path, const posix_spawn_file_act
     unsigned write_size = option(args[2], shared ? ",rwsize=" : ",wsize=");
     unsigned ahead = option(args[2], ",readahead=");
     assert(read_size && read_size <= SD_PAYLOAD && read_size % 4096 == 0);
-    assert(write_size == SD_PAYLOAD && (uint64_t)read_size * ahead <= 1024 * 1024);
+    assert(write_size == SD_PAYLOAD && ahead && (uint64_t)read_size * ahead <= 1024 * 1024);
     assert(atomic_exchange(&server->accepting_mount, false));
     atomic_store(&server->issued_handle, true);
     *pid = 100;
