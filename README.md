@@ -14,13 +14,19 @@ open .build/SmartDisk-Rust.app
 # Or open .build/SmartDisk-Blood.app
 ```
 
-To build only one variant, pass `rust` or `blood` in place of `both`. The bundles are signed locally for development. They have no installer, kernel extension, login item or privileged helper.
+To build only one variant, pass `rust` or `blood` in place of `both`. Development builds use ad hoc signatures. They have no installer, kernel extension, login item or privileged helper.
 
 1. Select **Storage preview**, enable the extensions you want and choose a folder. **Estimate savings** reads the files and discards the compressed samples. You can cancel the scan.
 2. Select **New volume**, choose an extension, enable it, choose the size, name and location, then select **Create and mount**. For a 70 GB build start with 128 GiB or more of virtual capacity. Leave room for concurrent builds, replacements and worktrees.
 3. Use **Show in Finder** or copy a build command. Files created under the mounted folder use the chosen policy, including unrecognized file types. No preexisting cache is migrated or removed.
 4. Use **Refresh** for the actual backing allocation and remaining host space. Close active jobs and **Eject** before copying or moving the backing folder. The app can quit while the helper keeps serving the volume.
 5. When ejected, **Verify** reads and checks the stored blocks. **Export recovery image** writes a new, plain APFS disk image after verification. This optional export needs extra space. Ordinary reads and writes never export the volume.
+
+### Apple signing
+
+For an Apple Developer ID build, use an existing, unlocked signing identity with its private key. Run `security find-identity -v -p codesigning` to see the identities available to your build process. Set `SMARTDISK_DEVELOPER_ID` to the exact **Developer ID Application** name or its certificate SHA-1 as listed. If necessary set `SMARTDISK_SIGN_KEYCHAIN` to an absolute path to a dedicated keychain. Run `./scripts/build-app.sh both` in that environment. No keychain search list or trust settings are changed.
+
+The script signs both helpers first, then the enclosing app, with stable identifiers, the hardened runtime and an Apple timestamp. It checks each identifier, authority and team before installing into `.build/developer-id/`. Requesting Developer ID with an empty, missing or ambiguous identity fails the build. An ad hoc rebuild leaves that directory alone. This step contacts the timestamp service. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) is a separate submission for distribution. The script does not submit an app.
 
 ### Selectable extensions
 
@@ -82,7 +88,8 @@ A zero block becomes a hole. An incompressible block stays raw. SmartDisk/3 comp
 - Deleting a file frees space inside APFS. The block layer can retain the old sectors until APFS reuses them. **Compact** only reclaims unused SQLite pages. Repeated large replacements can grow the backing store even when the visible file sizes stay constant.
 - Video, photos and game packages that are already compressed may grow slightly with metadata. No codec or deduplication ratio is guaranteed. There is no lossy conversion.
 - Keep the backing folder private and local. Never edit the database, its side files, hidden transport or marker. Avoid syncing a live volume through a cloud drive. The format provides integrity checks, with no independent encryption layer.
-- Close applications using the volume if eject reports busy. Retry Eject without forcing anything. After an I/O failure, stop jobs, preserve the **entire** backing folder, eject, verify and compare affected files to a backup. Include journals and hidden files in a recovery copy. A consistent older database can survive a missing WAL and still pass verification.
+- Close applications using the volume if eject reports busy. Retry Eject without forcing anything. After an I/O failure or unexpected shutdown, stop using the volume. Once ejected, copy the **entire** backing folder, including journals and hidden files, **before** Verify, Compact or Export.
+- The status check leaves a pending journal in place. SQLite may recreate empty side files. A warning about absent journal data can reflect a normal checkpoint or lost data. A consistent older database can survive a missing WAL and pass verification. Compare recent work against an independent reference even if Verify succeeds.
 - A killed helper cannot resume an existing live mount. A hard network mount can stall applications. Do not kill the helper or remove the mount directory. If it has already died, stop using the volume and restart macOS, then verify before mounting. Never treat a successful check as proof that every recent write reached storage.
 - The tests exercise process interruptions, corrupted records, I/O failures and round trips. They do not certify recovery from physical power loss, lost journal files or kernel crashes. Keep irreplaceable originals and live production databases elsewhere.
 
