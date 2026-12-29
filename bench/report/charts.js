@@ -118,7 +118,8 @@ function goTools(preset) {
 function nativeCaches(sample) {
   const trials = [...sample.cargo, sample.go];
   const phases = {cold:'First build before packing', first:'First cache hit', edit:'Rebuild after an edit',
-    warm:'Warm cache hit', restore:'Restore source', reopened:'Hit after reading all files'};
+    warm:'Warm cache hit', restore:'Restore source', reopened:'Hit after reading all files',
+    session:'Total of edits and follow-up hits'};
   const stages = {cold:'After build', ready:'After copy', edited:'After edits', restored:'After restore',
     source:'After build', before:'After copy', after:'After hits', final:'After readback'};
   el('native-apfs').hidden = false;
@@ -144,7 +145,8 @@ function nativeCaches(sample) {
       ' (' + duration(c.copy_wall_ms) + ' to copy and ' + duration(c.verify_wall_ms) + ' to verify and publish). ' +
       'Packing used ' + duration(c.cpu_ms) + ' of CPU. The system copier peaked at ' + ram(c.peak_rss_bytes) + '.';
     el('native-basis').textContent = (row.edits
-      ? 'Cargo used ' + row.jobs + ' jobs and ' + row.edits + ' paired edits. Space includes the active cache and executable. '
+      ? 'Cargo used ' + row.jobs + ' jobs and ' + row.edits + ' paired edits. Space includes the active cache and executable. ' +
+        'The session total adds all edits and one cache hit after each edit. It excludes the initial build, packing and source restoration. '
       : row.version + ' used ' + row.jobs + ' jobs in ' + row.rounds + ' paired rounds. Space includes the active cache. ') +
       'The measurement excludes the previous copy and temporary files. Keeping both versions requires more space. ' +
       'The percentages compare matched times. Each peak is the highest process RSS observed for that command.';

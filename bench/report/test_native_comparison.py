@@ -102,6 +102,10 @@ class NativeComparisonTests(unittest.TestCase):
             self.assertEqual(edit["packed"], dict(cpu_ms=4500, wall_ms=3000, peak_rss_bytes=100 * MIB))
             self.assertEqual(case["times"]["cold"]["packed"]["wall_ms"], 90000)
             self.assertEqual(case["times"]["first"]["packed"]["wall_ms"], 1000)
+            session = case["times"]["session"]
+            self.assertEqual((session["pairs"], session["within_5pct"], session["delta_pct"]), (1, 1, 0))
+            for side in ("native", "packed"):
+                self.assertEqual(session[side], dict(wall_ms=16500, cpu_ms=24750, peak_rss_bytes=100 * MIB))
             self.assertEqual(case["pack"]["wall_ms"], 31000)
             self.assertEqual(case["pack"]["cpu_ms"], 7500)
             # The copied directory alone is 3x. Include the actual live target at each stage.

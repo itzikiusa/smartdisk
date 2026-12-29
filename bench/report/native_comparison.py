@@ -176,6 +176,12 @@ def _cargo(record):
     phases = {s: _cargo_trial(trials[s], schedule, s, strip) for s in SIDES}
     times = {p: _compare(phases["native"][p], phases["packed"][p])
              for p in ("cold", "first", "edit", "warm", "restore")}
+    def session(side):
+        commands = phases[side]["edit"] + phases[side]["warm"]
+        return dict(wall_ms=sum(c["wall_ms"] for c in commands),
+                    cpu_ms=sum(c["cpu_ms"] for c in commands),
+                    peak_rss_bytes=max(c["peak_rss_bytes"] for c in commands))
+    times["session"] = _compare([session("native")], [session("packed")])
     stages = {s: trials[s]["storage"] for s in SIDES}
     require(stages["native"]["cold"] == stages["native"]["ready"], "changed native control at publication")
     pack = _pack(record["pack"], stages["packed"]["cold"], stages["packed"]["ready"], cargo=True)
@@ -313,9 +319,11 @@ def markdown(data):
             yield (f'One Otto run with {case["jobs"]} jobs and {case["edits"]} matched edits. '
                    f'Cargo used `strip={case["strip"]}`. Only intermediates were copied. The active totals include '
                    'the target directory and executable. All three initial unchanged builds and every post-edit '
-                   'hit reused every reported artifact. First hit shows the first unchanged build after verification.')
+                   'hit reused every reported artifact. First hit shows the first unchanged build after verification. '
+                   'The session sums all edits and their unchanged follow-ups. It excludes packing, the initial '
+                   'build, initial cache hits and restoration. Its budget compares the whole session once.')
             steps = [("cold", "Cold"), ("first", "First hit"), ("edit", "Edit"), ("warm", "Post-edit hit"),
-                     ("restore", "Restore source")]
+                     ("session", "Session total"), ("restore", "Restore source")]
             stages = zip(CARGO_STAGES, ("Cold", "Ready", "After edits", "Restored"))
         else:
             yield (f'{case["rounds"]} alternating pairs with {case["version"]} and {case["jobs"]} jobs built '
