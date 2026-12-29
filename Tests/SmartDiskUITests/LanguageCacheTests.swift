@@ -119,6 +119,29 @@ final class LanguageCacheTests: XCTestCase {
         XCTAssertFalse(draft.warnAboutGlobalArchiveRule)
     }
 
+    func testEncodingFallbackCountsRequireAnErrorFreeMountedSession() throws {
+        func status(_ updates: [String: Any] = [:]) throws -> VolumeStatus {
+            let base: [String: Any] = [
+                "id": "rust", "path": "/Store", "mountpoint": "/Store/Volume", "mounted": true,
+                "capacity_bytes": 8_589_934_592, "physical_bytes": 16_384,
+                "metrics": ["errors": 0, "encoding_fallbacks": 4]
+            ]
+            let data = try JSONSerialization.data(withJSONObject: base.merging(updates) { _, value in value })
+            return try JSONDecoder().decode(VolumeStatus.self, from: data)
+        }
+        XCTAssertEqual(try status().originalBlockWrites, 4)
+        XCTAssertNil(try status(["metrics": ["errors": 0]]).originalBlockWrites)
+        XCTAssertNil(try status(["metrics": ["errors": 0, "encoding_fallbacks": 0]]).originalBlockWrites)
+        XCTAssertNil(try status(["mounted": false]).originalBlockWrites)
+        XCTAssertNil(try status(["cleanup_pending": true]).originalBlockWrites)
+        XCTAssertNil(try status(["storage_error": "write failed"]).originalBlockWrites)
+        let incomplete = try status(["metrics": ["errors": 1, "encoding_fallbacks": 2]])
+        XCTAssertNil(incomplete.originalBlockWrites)
+        XCTAssertFalse(incomplete.accessible)
+        XCTAssertNotNil(incomplete.storageError)
+        XCTAssertTrue(incomplete.needsEject)
+    }
+
     func testOnlySuccessfulOfflineVerificationShowsBlockReuse() throws {
         let snapshot: [String: Any] = [
             "id": "rust", "path": "/Store", "mountpoint": "/Store/Volume", "mounted": false,

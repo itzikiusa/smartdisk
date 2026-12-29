@@ -210,6 +210,14 @@ private struct DiskUsage: View {
                 }
             }
             .font(.callout).foregroundStyle(.secondary)
+            if let count = state.originalBlockWrites {
+                Label(count == 1
+                      ? "SmartDisk kept one block uncompressed after checking the encoded bytes."
+                      : "SmartDisk kept the original bytes for \(count.formatted()) writes this session after checking compression.",
+                      systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if state.accessible, let used = state.usedBytes, state.physicalBytes > 0, used > 0 {
                 let factor = Double(used) / Double(state.physicalBytes)
                 Text("At last check, APFS used \(factor, format: .number.precision(.fractionLength(2)))× the space on disk. Both estimates include metadata.")

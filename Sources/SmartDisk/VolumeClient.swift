@@ -3,6 +3,11 @@ import Foundation
 import SmartDiskKit
 
 struct VolumeStatus: Decodable, Sendable {
+    private struct Metrics: Decodable, Sendable {
+        let errors: UInt64?
+        let encoding_fallbacks: UInt64?
+    }
+
     let engine: String?
     let path: String
     let id: String
@@ -19,7 +24,23 @@ struct VolumeStatus: Decodable, Sendable {
     let cleanupPending: Bool?
     let verificationRequired: Bool?
     let recoveryNotice: String?
-    let storageError: String?
+    private let reportedError: String?
+    private let metrics: Metrics?
+
+    var storageError: String? {
+        if let reportedError { return reportedError }
+        // Preserve a storage warning from a helper that reported the counter
+        // without a matching error description.
+        guard (metrics?.errors ?? 0) > 0 else { return nil }
+        return "A storage request failed. Stop writing, eject and verify. Check recent writes against a backup."
+    }
+
+    var originalBlockWrites: UInt64? {
+        guard accessible, metrics?.errors == 0, let n = metrics?.encoding_fallbacks, n > 0 else {
+            return nil
+        }
+        return n
+    }
 
     var needsEject: Bool { mounted || cleanupPending == true }
     var accessible: Bool { mounted && cleanupPending != true && storageError == nil }
@@ -52,7 +73,8 @@ struct VolumeStatus: Decodable, Sendable {
         case cleanupPending = "cleanup_pending"
         case verificationRequired = "verification_required"
         case recoveryNotice = "recovery_notice"
-        case storageError = "storage_error"
+        case reportedError = "storage_error"
+        case metrics
     }
 }
 

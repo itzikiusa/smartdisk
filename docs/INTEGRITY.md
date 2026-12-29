@@ -50,6 +50,8 @@ The [engine tests](../Blood/tests/abi.c) inject wrong bytes, truncated output, e
 
 ## Interpreting a warning
 
+Use **Refresh** on a mounted volume to check the latest status. If a compression check rejected a stream and the session has no storage errors, **Volume usage** reports how many writes kept their original bytes. A storage error takes precedence. The app also shows an error if a helper reports a nonzero error count without an explanation.
+
 Check the mounted helper's `status` output. `metrics.encoding_fallbacks` counts attempts to keep original data after a rejected candidate, including attempts in a later rolled-back request. Check `metrics.errors` and `storage_error` for actual failures. Counters describe this helper session. A byte offset addresses the virtual disk and can include metadata or several files.
 
 If a storage operation fails, stop writing. Close applications, eject without force, and preserve a copy of the whole backing folder including hidden files and journals before verification or export. Compare recent work against an independent source. Rebuild disposable caches in a fresh location when in doubt. Physical power loss, lost journals, external changes and live helper crashes remain risks.
