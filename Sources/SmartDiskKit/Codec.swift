@@ -1,13 +1,17 @@
 import Compression
 import Foundation
 
-public enum Codec: UInt8, Sendable {
-    case raw = 0, lz4 = 1, lzfse = 2
+public enum Codec: UInt8, Sendable, CaseIterable {
+    case raw = 0, lz4 = 1, lzfse = 2, lzbitmap = 3
 
     public static let blockSize = 128 * 1024
 
     private var algorithm: compression_algorithm {
-        self == .lz4 ? COMPRESSION_LZ4 : COMPRESSION_LZFSE
+        switch self {
+        case .raw, .lz4: COMPRESSION_LZ4
+        case .lzfse: COMPRESSION_LZFSE
+        case .lzbitmap: COMPRESSION_LZBITMAP
+        }
     }
 
     public func encode(_ input: Data) -> (codec: Codec, bytes: Data) {

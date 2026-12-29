@@ -122,11 +122,12 @@ public struct Inspector: Sendable {
         var pending: Set<SHA256.Digest> = []
         while result.logical < info.st_size {
             try Task.checkCancellation()
-            let length = min(Codec.blockSize, Int(info.st_size - result.logical))
+            let length = min(policy.blockBytes, Int(info.st_size - result.logical))
             guard let chunk = try handle.read(upToCount: length), chunk.count == length else {
                 throw InspectionError.changed
             }
             result.logical += Int64(length)
+            if chunk.allSatisfy({ $0 == 0 }) { continue }
             if policy.sharesBlocks {
                 let hash = SHA256.hash(data: chunk)
                 if index.contains(hash) || pending.contains(hash) {

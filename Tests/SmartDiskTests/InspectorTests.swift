@@ -54,7 +54,8 @@ final class InspectorTests: XCTestCase {
 
     func testDuplicateBlocksAcrossWorktreesAndHardLinks() throws {
         let root = try fixture()
-        let block = Data(repeating: 7, count: Codec.blockSize)
+        let policy = try XCTUnwrap(Registry.standard.extensions.first { $0.id == "builds" })
+        let block = Data(repeating: 7, count: policy.blockBytes)
         let file = try put(block + block, "one/target/a", in: root)
         try put(block, "two/target/a", in: root)
         try FileManager.default.linkItem(at: file, to: root.appendingPathComponent("one/target/b"))
@@ -64,7 +65,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(result.linked, 1)
         XCTAssertEqual(totals.logical, Int64(block.count * 3))
         XCTAssertEqual(totals.repeated, Int64(block.count * 2))
-        XCTAssertEqual(totals.payload, Int64(Codec.lz4.encode(block).bytes.count))
+        XCTAssertEqual(totals.payload, Int64(policy.codec.encode(block).bytes.count))
     }
 
     func testIgnoresLinksAndRefusesSymlinkRoot() throws {
@@ -80,7 +81,7 @@ final class InspectorTests: XCTestCase {
     }
 
     func testCodecRoundTripsAndFallsBackToRaw() throws {
-        for codec in [Codec.lz4, .lzfse] {
+        for codec in Codec.allCases {
             for bytes in [Data(), Data([15]), Data(repeating: 88, count: Codec.blockSize)] {
                 let packed = codec.encode(bytes)
                 XCTAssertLessThanOrEqual(packed.bytes.count, bytes.count)

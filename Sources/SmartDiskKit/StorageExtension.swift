@@ -1,6 +1,7 @@
 import Foundation
 
-/// Pure matching rules. Only the engine opens content, after checking the user's selection.
+/// Pure matching rules for preview, with a stable policy for a dedicated volume.
+/// Existing images keep the geometry and codec recorded when they were created.
 public protocol StorageExtension: Sendable {
     var id: String { get }
     var title: String { get }
@@ -8,11 +9,15 @@ public protocol StorageExtension: Sendable {
     var symbol: String { get }
     var codec: Codec { get }
     var sharesBlocks: Bool { get }
+    var volumeID: UInt32? { get }
+    var blockBytes: Int { get }
     func matches(_ path: FilePath) -> Bool
 }
 
 public extension StorageExtension {
     var sharesBlocks: Bool { false }
+    var volumeID: UInt32? { nil } // Preview-only unless explicitly assigned.
+    var blockBytes: Int { Codec.blockSize }
 }
 
 public struct FilePath: Sendable {

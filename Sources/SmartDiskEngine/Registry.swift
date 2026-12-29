@@ -10,6 +10,11 @@ public struct Registry: Sendable {
 
     public init(_ extensions: [any StorageExtension]) {
         precondition(Set(extensions.map(\.id)).count == extensions.count, "Extension IDs must be unique")
+        let identifiers = extensions.compactMap(\.volumeID)
+        precondition(!identifiers.contains(0) && Set(identifiers).count == identifiers.count,
+                     "Persistent extension numbers must be unique and nonzero")
+        precondition(extensions.allSatisfy { (4096...Codec.blockSize).contains($0.blockBytes)
+            && $0.blockBytes.nonzeroBitCount == 1 }, "Invalid block size")
         self.extensions = extensions
     }
 

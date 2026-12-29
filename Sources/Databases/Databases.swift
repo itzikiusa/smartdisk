@@ -6,7 +6,9 @@ public struct Databases: StorageExtension {
     public let title = "Databases and logs"
     public let detail = "SQLite files, database dumps, JSONL and application logs"
     public let symbol = "cylinder.split.1x2"
-    public let codec = Codec.lzfse
+    public let volumeID: UInt32? = 3
+    public let blockBytes = 8 * 1024
+    public let codec = Codec.lz4
 
     private let suffixes: Set<String> = [
         "db", "sqlite", "sqlite3", "db3", "duckdb", "dump", "log", "jsonl", "ndjson", "wal", "sst", "ibd"
