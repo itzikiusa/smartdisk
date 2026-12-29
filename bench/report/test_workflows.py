@@ -18,7 +18,7 @@ def inventory(size=100):
 
 def workflow():
     def metrics():
-        return dict(errors=0, peak_rss_bytes=20, written_bytes=3000,
+        return dict(errors=0, peak_rss_bytes=20, written_bytes=3000, read_bytes=9000000,
                     cpu_ms=3, user_cpu_us=2000, system_cpu_us=1000)
 
     names = list(workflows.NAMES)
@@ -92,12 +92,37 @@ def staged():
 
 
 class FullCommandTests(unittest.TestCase):
+    def test_consecutive_edits_require_the_declared_schedule_for_every_mode(self):
+        grouped = dict(workflow(), edit_order="consecutive")
+        with self.assertRaises(ValueError):
+            check(grouped)
+        schedule = grouped["schedule"]
+        edits = [dict(s, order=[name]) for name in schedule[0]["order"] for s in schedule[4:6]]
+        schedule[4:6] = edits
+        result, = check(grouped)
+        self.assertEqual(result["edit_order"], "consecutive")
+        self.assertEqual(len(result["cases"]), len(workflows.NAMES))
+        schedule.pop(5)
+        with self.assertRaises(ValueError):
+            check(grouped)
+
+    def test_distinguish_helper_variants_that_use_the_same_engine_archive(self):
+        record = dict(workflow(), variant="Serial reads", helper_sha256="1" * 64)
+        text = "\n".join(workflows.markdown(dict(commands=check(record))))
+        self.assertIn("Serial reads", text)
+        self.assertIn("1" * 64, text)
+        for update in (dict(variant="../trial"), dict(helper_sha256="incorrect")):
+            with self.assertRaises(ValueError):
+                check(dict(record, **update))
+
     def test_trial_counts_both_roots_and_automatic_checks_once(self):
         records = check(workflow())
         rows = {row["mode"]: row for row in records[0]["cases"]}
         self.assertEqual(rows["volume"]["ratio"], 5)
         self.assertEqual(rows["units"]["ratio"], 2.5)
         self.assertEqual(rows["package"]["ratio"], 2.5)
+        self.assertEqual(rows["package"]["helper"]["read_bytes"], 9000000)
+        self.assertIn("9–9 MB", "\n".join(workflows.markdown(dict(commands=records))))
         self.assertEqual(rows["units"]["init_s"], .25)
         self.assertEqual(rows["units"]["first_build_s"], 10.4)
         self.assertAlmostEqual(rows["units"]["cold_s"], 10.65)
@@ -173,6 +198,7 @@ class FullCommandTests(unittest.TestCase):
                        lambda r: phase(r, "package", "edit").pop("builtin_verified"),
                        lambda r: phase(r, "units", "edited")["inventory"]["native"].update(logical_bytes=71),
                        lambda r: phase(r, "volume", "mount").pop("metrics"),
+                       lambda r: phase(r, "volume", "edit")["helper"]["metrics"].pop("read_bytes"),
                        lambda r: phase(r, "package", "edited")["metrics"].update(errors=1),
                        lambda r: phase(r, "native-final", "last_verify").update(verification_required=True),
                        lambda r: r["trials"]["units"]["config"].update(engine_build="a" * 64),

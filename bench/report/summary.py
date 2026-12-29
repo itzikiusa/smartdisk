@@ -350,6 +350,10 @@ def files_and_checks(data):
         yield (f'- The [fallback tests](../bench/recovery/fallback.c) reopened and checked data '
                f'{t["fallback_reopens"]:,} times in {t["fallback_configs"]} combinations of engine, '
                'codec and sharing policy, including rollback when storing the original block failed.')
+    if "range_configs" in t:
+        yield (f'- [Read tests](../bench/recovery/reads.c) matched {t["read_ranges"]:,} byte ranges against '
+               f'a reference array and rejected {t["rejected_reads"]:,} reads with missing or damaged '
+               f'data across {t["range_configs"]:,} configurations.')
     yield (f'- [File tests](../bench/integrity/FILES.md) included {t["mutations"]:,} mounted operations, '
            f'{t["tree_checks"]:,} tree checks and {t["sparse_windows"]:,} window comparisons in 180 GB sparse '
            'files. These sparse files test 64-bit addressing with only a few populated blocks.')

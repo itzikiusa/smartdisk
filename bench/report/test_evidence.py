@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from archive import abi, encode, fallback
+from archive import abi, encode, fallback, read_ranges
 from collect import codec_replay, gui_trials, projects, scale_check, SIDES
 from performance import original_builds
 
@@ -41,6 +41,17 @@ class EvidenceTests(unittest.TestCase):
                 log.write_text(bad)
                 with self.assertRaises(ValueError):
                     fallback(log)
+
+    def test_read_ranges_require_matching_configuration_and_fault_counts(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "direct.log"
+            line = "Verified 6420 read ranges and 1920 rejected reads in 30 configurations.\n"
+            log.write_text(line)
+            self.assertEqual(read_ranges(log, 10)["read_ranges"], 6420)
+            for bad in ("", line * 2, line.replace("6420", "6419"), line.replace("1920", "1919")):
+                log.write_text(bad)
+                with self.assertRaises(ValueError):
+                    read_ranges(log, 10)
 
     def test_codec_replay_checks_builds_all_four_modes_and_the_initial_write(self):
         archives = dict(rust="a" * 64, blood="b" * 64)

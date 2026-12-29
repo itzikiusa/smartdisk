@@ -6,6 +6,7 @@ import re
 
 from collect import ROOT, SIDES, projects, require
 import paired_builds
+import read_tuning
 import tuning
 import worktree_storage
 import workflows
@@ -22,14 +23,23 @@ def package(directory, plan):
     plan = record(plan)
     base = plan["baseline"]
     base["runs"] = [record(name) for name in base["runs"]]
-    for group in plan["tuning"]["groups"]:
+    for group in [*plan["tuning"]["groups"], *plan.get("read_tuning", [])]:
         for case in group["cases"]:
             case["runs"] = [record(name) for name in case["runs"]]
     for run in plan["paired"]["runs"]:
         run["record"] = record(run["record"])
     for group in plan["trees"]["groups"]:
         group["runs"] = [record(name) for name in group["runs"]]
-    plan["commands"] = [record(name) for name in plan.get("commands", [])]
+    def command(item):
+        if isinstance(item, str):
+            return record(item)
+        require(set(item) == {"record", "label"}, "expected a command trial and label")
+        tuning.title(item["label"])
+        trial = record(item["record"])
+        require("variant" not in trial, "command trial already labeled")
+        return dict(trial, variant=item["label"])
+
+    plan["commands"] = [command(item) for item in plan.get("commands", [])]
     return plan
 
 
@@ -74,10 +84,12 @@ def collect(raw, project, current, archives):
         for run in group["runs"]:
             check(run["config"])
             require(all(run[k] == v for k, v in plan.items()), "worktrees use a different project")
+    rewrite = tuning.collect(raw["tuning"])
     return dict(before=before, baseline=baseline["commit"], current=current,
                 baseline_archives=baseline.get("engine_builds", archives), current_archives=archives,
                 commands=workflows.collect(raw.get("commands", []), project, archives),
-                paired=paired_builds.collect(raw["paired"]), tuning=tuning.collect(raw["tuning"]),
+                paired=paired_builds.collect(raw["paired"]), tuning=rewrite,
+                read_tuning=read_tuning.collect(raw.get("read_tuning", []), archives, rewrite),
                 trees=worktree_storage.collect(raw["trees"]))
 
 
@@ -112,7 +124,7 @@ def markdown(data):
                    f'{t["warm"]/1000:.3f} s | {size} |')
     yield ""
     yield "¹ The first runs predate the APFS clone inventory. Native file totals would double count shared blocks.\n"
-    for module in (paired_builds, worktree_storage, tuning):
+    for module in (paired_builds, worktree_storage, read_tuning, tuning):
         yield from module.markdown(data)
         yield ""
 

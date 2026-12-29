@@ -24,10 +24,16 @@ repeated comparisons.
 
 ~~~sh
 python3 -B bench/live_read/run.py --scratch "$SCRATCH" --file "$ARTIFACT" \
-  --reader "$READER" > native.json
+  --reader "$READER" --independent-scan > native.json
 python3 -B bench/live_read/run.py --scratch "$SCRATCH" --file "$ARTIFACT" \
-  --reader "$READER" --tool "$HELPER" --codec lzmesh --block-kib 128 --dedup on > mounted.json
+  --reader "$READER" --independent-scan --tool "$HELPER" --codec lzmesh --block-kib 128 --dedup on > mounted.json
 ~~~
+
+With --independent-scan the reader runs again after a separate reopen or
+remount, just before final byte comparison. This time it maps and scans the
+payload once with no preceding probes. The scan includes SHA-256 verification.
+System and hardware caches may still contain data. Its allocation checkpoints
+and resource costs are reported separately from the mixed read experiment.
 
 The mounted trial creates a private 12 GiB logical builds volume. Both
 trials stream fresh copies of the reader and payload, fsync them, close

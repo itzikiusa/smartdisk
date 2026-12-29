@@ -64,9 +64,9 @@ function renderBuildSpeed(report) {
       }
     }
     const runs = report.commands.map((g, i) => ({...g, label:[
-      'Trial ' + (i + 1), names[g.config.engine], g.config.codec.toUpperCase(), g.config.block_bytes / 1024 + ' KiB',
+      g.variant || ('Trial ' + (i + 1)), names[g.config.engine], g.config.codec.toUpperCase(), g.config.block_bytes / 1024 + ' KiB',
       'dedup ' + (g.config.shared_blocks ? 'on' : 'off'), g.rustc.split(' ')[1],
-      g.edit_mode + ' edits', 'strip ' + g.strip
+      g.edit_order + ' edits', 'strip ' + g.strip
     ].join(' · ')}));
     function workflow() {
       const group = runs[val('workflow-trial')];
@@ -83,6 +83,12 @@ function renderBuildSpeed(report) {
           c.mode === 'native' ? amount(c.edited.host_bytes) : amount(c.edited.native_bytes),
           c.external_s == null ? '—' : fromSeconds(c.external_s)]));
       const asSeconds = value => value == null ? '—' : fromSeconds(value);
+      table('workflow-io', ['Placement','Helper reads','Read range','Reading','Encoding','Commit','Checkpoint'],
+        group.cases.filter(c => c.helper).map(c => {
+          const h = c.helper;
+          return [c.name, amount(h.read_bytes), amount(h.min_read_bytes) + ' to ' + amount(h.max_read_bytes),
+            ...['read','codec_dispatch','commit','checkpoint'].map(k => h.parts_ns ? asTime(h.parts_ns[k] / 1e6) : '—')];
+        }));
       table('workflow-breakdown', ['Placement','Launcher init','First command','Edit change range','Cargo','Automatic check','Other launcher time','After reopen'],
         group.cases.map(c => [c.name, asSeconds(c.init_s), fromSeconds(c.first_build_s), c.mode === 'native' ? '—' :
           pct(c[clock + 'low_pct']) + ' to ' + pct(c[clock + 'high_pct']),
@@ -97,9 +103,12 @@ function renderBuildSpeed(report) {
         ' of native files by logical size across all builds. Median edit writes to the clone were ' +
         amount(staged.changed_bytes) + '. The median patch took ' + fromSeconds(staged.patch_s) + ' within Cargo.';
       const hasOptionalCheck = group.cases.some(c => c.external_s != null);
-      el('workflow-note').textContent = group.edits + ' interleaved edits with ' + group.jobs +
+      el('workflow-note').textContent = group.edits + ' ' + group.edit_mode + ' edits with ' + group.jobs +
         ' jobs and incremental builds ' + (group.incremental ? 'on' : 'off') +
-        '. First use includes launcher initialization and the first build. All command times include automatic checks. ' +
+        (group.edit_order === 'consecutive' ?
+          '. Each checkout completed every edit before switching, starting with native APFS. Changing load can skew this comparison. ' :
+          '. Build order rotated between edits. ') +
+        'First use includes launcher initialization and the first build. All command times include automatic checks. ' +
         (hasOptionalCheck ? (clock ? 'Only the edit comparison adds the independent package check. ' :
           'The independent package check is separate. ') : 'This trial has no optional package check. ') +
         'Percentages compare matched edits. Host space is measured after restoring the source, before tests.';
@@ -173,6 +182,20 @@ function renderBuildSpeed(report) {
   });
 
   const tuning = report.tuning;
+  if (report.read_tuning?.length) {
+    selectRun('read-variant', report.read_tuning, 'name', () => {
+      const group = report.read_tuning[val('read-variant')];
+      table('read-cost', ['Transfer · read-ahead · decoder','Scattered','p95 per touch','Virtual reads','Scan','Repeat','Separate scan','Helper CPU','Peak RAM'],
+        group.cases.map(c => [c.label, duration(c.scattered_ms), format(c.p95_us, 2) + ' µs',
+          c.read_bytes == null ? '—' : amount(c.read_bytes), duration(c.full_ms), duration(c.repeat_ms),
+          asTime(c.independent_ms), asTime(c.helper_cpu_ms), c.peak_rss_bytes == null ? '—' : ram(c.peak_rss_bytes)]));
+      el('read-note').textContent = 'Medians of ' + group.trials + ' trials per setting on ' +
+        amount(tuning.logical_bytes) + '. The scattered pass touches 4,096 regions of 16 KiB after remount, ' +
+        'then scans the file twice. Native APFS reopens the file. Virtual reads include prefetch and metadata ' +
+        'during the scattered pass. CPU and peak RAM cover the Rust helper through the mixed read stages. ' +
+        'The separate scan, where shown, runs before any random reads on a fresh remount.';
+    });
+  } else el('read-tuning').remove();
   selectRun('rewrite-run', tuning.groups, 'name', () => {
     const group = tuning.groups[val('rewrite-run')];
     table('rewrite-cost', ['Variant','First write','Replace','Checkpoint','Helper CPU','Peak RAM','Final disk'],

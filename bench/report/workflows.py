@@ -3,6 +3,7 @@ from statistics import median
 import re
 
 import apfs_cost
+from tuning import title
 from paired_builds import check_metrics, helper, integer, require, seconds
 
 NAMES = {"native": "Native APFS", "volume": "Whole build", "units": "Package (Python)",
@@ -22,7 +23,13 @@ def check_schedule(record, names):
 
     count = record["edits"]
     expected = [("cold", None, names)] + [("unchanged", None, permutation(i)) for i in range(1, 4)]
-    expected += [(phase, f"edit-{i}", permutation(i)) for i in range(count) for phase in ("edit", "warm")]
+    order = record.get("edit_order", "interleaved")
+    require(order in ("consecutive", "interleaved"), "unknown editing order")
+    if order == "consecutive":
+        expected += [(phase, f"edit-{i}", [mode]) for mode in names
+                     for i in range(count) for phase in ("edit", "warm")]
+    else:
+        expected += [(phase, f"edit-{i}", permutation(i)) for i in range(count) for phase in ("edit", "warm")]
     expected += [("restore", None, permutation(count))]
     require([(r["phase"], r["tag"], r["order"]) for r in record["schedule"]] == expected,
             "unmatched workflow commands")
@@ -129,6 +136,11 @@ def case(mode, trial, schedule, build, archives):
                     "invalid scratch counters")
     edits = [r for r in seq if r["phase"] == "edit"]
     warm = [r for r in seq if r["phase"] == "warm"]
+    resource = helper(edits) if mounted else None
+    if mounted:
+        reads = [row["helper"]["metrics"].get("read_bytes") for row in edits]
+        require(all(integer(n) for n in reads), "missing edit read volume")
+        resource.update(read_bytes=median(reads), min_read_bytes=min(reads), max_read_bytes=max(reads))
     def middle(key):
         return median(r[key] for r in edits)
     result = dict(mode=mode, name=NAMES[mode], built=inventory(by_name["built"], mode),
@@ -146,7 +158,7 @@ def case(mode, trial, schedule, build, archives):
                   native_peak_bytes=max(r["native_peak_bytes"] for r in seq if not r["fresh"]) if measured_patch else None,
                   changed_bytes=middle("changed_bytes") if measured_patch else None,
                   patch_s=middle("patch_seconds") if measured_patch else None,
-                  helper=helper(edits) if mounted else None)
+                  helper=resource)
     return result, edits
 
 
@@ -164,13 +176,21 @@ def collect(items, project, archives):
                 and set(modes) == set(raw["trials"]) <= NAMES.keys(), "invalid workflow modes")
         schedule = check_schedule(raw, modes)
         info = {k: raw[k] for k in ("edits", "edit_mode", "jobs", "incremental", "rustc")}
+        info["edit_order"] = raw.get("edit_order", "interleaved")
+        if "variant" in raw:
+            title(raw["variant"])
+            info["variant"] = raw["variant"]
+        if "helper_sha256" in raw:
+            require(re.fullmatch("[a-f0-9]{64}", raw["helper_sha256"]), "invalid workflow helper digest")
+            info["helper_sha256"] = raw["helper_sha256"]
         for key in ("machine", "system"):
             if key in raw:
                 require(re.fullmatch(r"[\w.-]+", raw[key]), "invalid workflow system metadata")
                 info[key] = raw[key]
         cases = []
         for mode in modes:
-            result, samples = case(mode, raw["trials"][mode], schedule, info, archives)
+            sequence = [step for step in schedule if mode in step[2]]
+            result, samples = case(mode, raw["trials"][mode], sequence, info, archives)
             cases.append(result)
             if mode == "native":
                 reference = [s["seconds"] for s in samples]
@@ -201,11 +221,15 @@ def markdown(data):
            "Each placement had a separate target and private registry.\n")
     for index, group in enumerate(data["commands"], 1):
         cfg = group["config"]
-        yield (f'**Trial {index} · {cfg["engine"].capitalize()} · {cfg["codec"].upper()} {cfg["block_bytes"]//1024} KiB '
+        label = (group["variant"] + " · ") if "variant" in group else ""
+        yield (f'**Trial {index} · {label}{cfg["engine"].capitalize()} · {cfg["codec"].upper()} {cfg["block_bytes"]//1024} KiB '
                f'· dedup {"on" if cfg["shared_blocks"] else "off"}** '
-               f'with {group["rustc"].split()[1]}, {group["edits"]} {group["edit_mode"]} edits, '
+               f'with {group["rustc"].split()[1]}, {group["edits"]} {group["edit_mode"]} edits '
+               f'({group["edit_order"]}), '
                f'{group["jobs"]} jobs, incremental {"on" if group["incremental"] else "off"} '
                f'and strip mode {group["strip"]}.\n')
+        if "helper_sha256" in group:
+            yield f'Volume helper SHA-256 `{group["helper_sha256"]}`\n'
         yield "| Placement | First use | Edit | vs native | Within 5% | Unchanged | Edit + optional check | Store + native GB | Gain |"
         yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         for c in group["cases"]:
@@ -230,6 +254,19 @@ def markdown(data):
                    f'| {seconds_cell(c["overhead_s"])} | {seconds_cell(c["cpu_s"])} '
                    f'| {seconds_cell(h["cpu_s"] if h else None)} | {peak} |')
         yield ""
+        yield "| Placement | Reads per edit | Read range | Writes per edit | Read time | Encoding | Commit | Checkpoint |"
+        yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        for c in group["cases"]:
+            h = c["helper"]
+            if not h:
+                continue
+            times = h["parts_ns"]
+            cells = " | ".join(seconds_cell(times[k] / 1e9 if times else None)
+                               for k in ("read", "codec_dispatch", "commit", "checkpoint"))
+            yield (f'| {c["name"]} | {h["read_bytes"]/1e6:.0f} MB | '
+                   f'{h["min_read_bytes"]/1e6:.0f}–{h["max_read_bytes"]/1e6:.0f} MB | '
+                   f'{h["written_bytes"]/1e6:.0f} MB | {cells} |')
+        yield ""
         for c in group["cases"]:
             if c["mode"] != "compressed-final":
                 continue
@@ -239,9 +276,14 @@ def markdown(data):
                 yield (f'Changed ranges staged a sampled peak of {c["native_peak_bytes"]/1e9:.2f} GB of native '
                        f'files by logical size across all builds. Median edit writes to the clone were '
                        f'{c["changed_bytes"]/1e6:.2f} MB. The median patch took {c["patch_s"]:.3f} s within Cargo.\n')
-    yield ("Percentages compare matched edits. The range covers the smallest and largest changes. "
+    yield ("Interleaved trials rotate the order on each edit. Consecutive trials finish all edits in one "
+           "checkout before switching, starting on native APFS. These reflect sustained use but are more "
+           "sensitive to changing system load. Percentages compare matched edits. The range covers the "
+           "smallest and largest changes. "
            "Command CPU includes children. Helper counters also cover independent probes through the closing "
-           "checkpoint. Peak RSS covers the helper lifetime through the edits.\n")
+           "checkpoint. The I/O table shows medians of selected helper operations at the virtual disk, "
+           "including read-ahead. Those operations can overlap compiler work. Peak RSS covers the helper "
+           "lifetime through the edits.\n")
     yield ("Both package modes retain the target and selected package on native storage. The built-in command "
            "checks output identities and verifies APFS clone identity or byte equality before returning. "
            "The optional edit check adds a direct byte comparison for the built-in mode or a separate Python "

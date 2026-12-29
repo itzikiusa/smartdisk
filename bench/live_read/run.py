@@ -22,6 +22,7 @@ from test_mounted import remove_verified_scratch
 
 SAMPLES, STRIDE = 4096, 16384
 STAGES = ("mapped", "random", "full", "repeat", "random_repeat", "closed")
+SCAN_STAGES = ("mapped", "full", "closed")
 
 
 def sample_reference(source):
@@ -123,7 +124,7 @@ def checkpoint(volume, allocated, previous=None, initial=None):
                 checkpoint_ms=row["duration_ms"], helper=helper), current
 
 
-def measure(report, root, volume, folder, device, fixtures, sampled):
+def measure(report, root, volume, folder, device, fixtures, sampled, *, scan_only=False):
     path = (volume.folder if volume else root) / "result"
     require(os.path.samestat(path.lstat(), os.fstat(folder)), "execution directory replaced")
     allocated = inspect_copy(folder, device, fixtures)
@@ -132,8 +133,10 @@ def measure(report, root, volume, folder, device, fixtures, sampled):
     report["before_mapping"] = baseline
     previous = initial
     payload, _, full = fixtures["payload"]
-    with subprocess.Popen(["./reader"], cwd=path, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
-        for stage in STAGES:
+    stages = SCAN_STAGES if scan_only else STAGES
+    command = ["./reader", "--scan-only"] if scan_only else ["./reader"]
+    with subprocess.Popen(command, cwd=path, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        for stage in stages:
             report["stage"] = stage
             digest = sampled if stage.startswith("random") else full if stage in ("full", "repeat") else "-"
             reading = parse(child.stdout.readline(512), stage, payload.size, digest)
@@ -147,11 +150,13 @@ def measure(report, root, volume, folder, device, fixtures, sampled):
                 require(child.poll() is None, "reader exited before checkpoint")
                 child.stdin.write(b"\n")
                 child.stdin.flush()
-    report["max_open_physical_bytes"] = max(report["samples"][key]["physical_bytes"] for key in STAGES[:-1])
+    report["max_open_physical_bytes"] = max(report["samples"][key]["physical_bytes"] for key in stages[:-1])
     report["payload_bytes_per_peak_backing_byte"] = payload.size / report["max_open_physical_bytes"]
+    if scan_only:
+        del report["stage"]
 
 
-def exercise(report, root, volume, source, reader):
+def exercise(report, root, volume, source, reader, *, independent_scan=False):
     sampled, pages = sample_reference(source)
     report.update(sample_count=SAMPLES, region_bytes=STRIDE, distinct_regions=pages)
     if volume:
@@ -175,6 +180,13 @@ def exercise(report, root, volume, source, reader):
     report["stage"] = "final_byte_comparison"
     with relink.destination(root, volume, inode) as (folder, device, _):
         inspect_copy(folder, device, fixtures)
+        if independent_scan:
+            # Check the executable before launching. Do not read the payload
+            # on this mount until the first, independently timed full scan.
+            report["stage"] = "independent_scan"
+            report["independent"] = dict(samples={})
+            measure(report["independent"], root, volume, folder, device, fixtures, sampled, scan_only=True)
+            report["stage"] = "final_byte_comparison"
         for name, fixture in fixtures.items():
             compare(folder, name, fixture)
     if volume:
@@ -217,7 +229,7 @@ def run(args):
                     "unexpected private directory")
             print(f"Private scratch {root}", file=sys.stderr, flush=True)
             volume = relink.Volume(root, args) if args.tool else None
-            exercise(report, root, volume, source, reader)
+            exercise(report, root, volume, source, reader, independent_scan=args.independent_scan)
         report["stage"] = "cleanup"
         require(os.listdir(root) == (["store"] if volume else ["result"]), "unexpected scratch entry")
         if volume:
@@ -242,6 +254,8 @@ def main():
     parser.add_argument("--codec", choices=("lz4", "lzbitmap", "lzfse", "lzmesh", "lzraven", "raw"), default="lzmesh")
     parser.add_argument("--block-kib", type=int, choices=(4, 8, 16, 32, 64, 128), default=128)
     parser.add_argument("--dedup", choices=("on", "off"), default="on")
+    parser.add_argument("--independent-scan", action="store_true",
+                        help="also scan before any scattered reads on a separate reopen or remount")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("requires macOS")

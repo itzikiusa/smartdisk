@@ -53,11 +53,13 @@ class LiveReadTests(unittest.TestCase):
     def test_native_reader(self):
         self.path.write_bytes(bytes(range(256)) * 4096 + b"partial tail")
         reader = Path(os.environ["SMARTDISK_LIVE_READER"]).resolve(strict=True)
-        args = argparse.Namespace(file=self.path, reader=reader, tool=None,
+        args = argparse.Namespace(file=self.path, reader=reader, tool=None, independent_scan=True,
                                   scratch=Path(tempfile.gettempdir()).resolve())
         report = run.run(args)
         self.assertTrue(report["verified"], report)
         self.assertEqual(tuple(report["samples"]), run.STAGES)
+        self.assertEqual(tuple(report["independent"]["samples"]), run.SCAN_STAGES)
+        self.assertGreater(report["independent"]["samples"]["full"]["reader"]["mib_per_s"], 0)
         self.assertEqual(report["first_access"], "after_reopen")
         self.assertNotIn(str(self.path), json.dumps(report))
         self.assertEqual(self.path.read_bytes(), bytes(range(256)) * 4096 + b"partial tail")

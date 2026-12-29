@@ -46,6 +46,21 @@ def schedule(labels, edits):
     yield "core-tests", None, order(labels, edits + 1)
 
 
+def command_schedule(names, edits, edit_order):
+    """Keep the edit sequence fixed and change only when we switch checkout."""
+    for phase, tag, participants in schedule(names, edits):
+        if phase == "core-tests":
+            continue
+        if edit_order == "consecutive" and phase in ("edit", "warm"):
+            if phase == "edit" and tag == "edit-0":
+                for name in names:
+                    for i in range(edits):
+                        yield "edit", f"edit-{i}", [name]
+                        yield "warm", f"edit-{i}", [name]
+            continue
+        yield phase, tag, participants
+
+
 def arm_count(index):
     sizes = (8, 256, 32, 512, 64, 128)
     return sizes[index % len(sizes)] + index // len(sizes)

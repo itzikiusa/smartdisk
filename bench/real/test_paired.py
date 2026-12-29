@@ -17,6 +17,23 @@ import run
 from workloads import VerificationError
 
 LINK = b"  Running `/private/toolchain/rustc --crate-name ottod --edition=2024 src/main.rs --crate-type bin -o bin"
+
+
+class TerminalScheduleTests(unittest.TestCase):
+    def test_edit_order_changes_only_the_switch_points(self):
+        names = ["native", "volume", "package"]
+        for n in (1, 2, 6):
+            consecutive = list(paired.command_schedule(names, n, "consecutive"))
+            alternating = list(paired.command_schedule(names, n, "interleaved"))
+            self.assertEqual(alternating, list(paired.schedule(names, n))[:-1])
+            self.assertEqual([group for phase, _, group in consecutive if phase in ("edit", "warm")],
+                             [[mode] for mode in names for _ in range(2 * n)])
+            for mode in names:
+                def sequence(rows):
+                    return [(phase, tag) for phase, tag, group in rows if mode in group]
+                self.assertEqual(sequence(consecutive), sequence(alternating))
+
+
 COUNTS = dict(read_ns=23, write_ns=100, commit_ns=15, save_ns=12, fetch_ns=18, write_fetch_ns=10,
               encode_ns=70, checkpoint_ns=4, write_commit_ns=9, reads=1, writes=3, commits=1, syncs=2,
               errors=0, read_bytes=512, written_bytes=2048, user_cpu_us=700, system_cpu_us=200)

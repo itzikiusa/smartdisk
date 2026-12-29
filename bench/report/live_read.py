@@ -7,6 +7,7 @@ from statistics import median
 ENGINES = ("blood", "rust")
 CODECS = {"lzbitmap": ("LZBITMAP", 64), "lzmesh": ("LZMesh", 128), "lzraven": ("LZRaven", 128)}
 STAGES = ("mapped", "random", "full", "repeat", "random_repeat", "closed")
+SCAN_STAGES = ("mapped", "full", "closed")
 RANDOM = ("random", "random_repeat")
 SCANS = ("full", "repeat")
 OFFLINE = "prepared_offline_bytes after_eject_physical_bytes final_offline_bytes"
@@ -54,7 +55,7 @@ def identity(run, archives):
     fields(run, "schema verified engine first_access logical_bytes reader_bytes macos architecture "
                 "sample_count region_bytes distinct_regions prepared before_mapping samples "
                 "max_open_physical_bytes payload_bytes_per_peak_backing_byte payload_sha256",
-           "config " + OFFLINE)
+           "config independent " + OFFLINE)
     engine, size = run["engine"], run["logical_bytes"]
     require(integer(run["schema"]) and run["schema"] == 1 and run["verified"] is True and
             engine in ("native", *ENGINES) and type(run["macos"]) is str and
@@ -120,10 +121,11 @@ def reader_values(raw, stage, size, previous):
     return result
 
 
-def measurements(run, mounted):
+def measurements(run, mounted, *, scan_only=False):
+    order = SCAN_STAGES if scan_only else STAGES
     keys = "physical_bytes" + (" helper used_bytes checkpoint_ms" if mounted else "")
     space, stages = {}, {}
-    for name in ("prepared", "before_mapping"):
+    for name in (("before_mapping",) if scan_only else ("prepared", "before_mapping")):
         point = run[name]
         fields(point, keys)
         require(integer(point["physical_bytes"], 1), "missing host allocation")
@@ -131,7 +133,7 @@ def measurements(run, mounted):
         if mounted:
             initial = previous = check_helper(point)
     reader_peak = 0
-    for stage in STAGES:
+    for stage in order:
         point = run["samples"][stage]
         fields(point, keys + " reader growth_bytes")
         host = point["physical_bytes"]
@@ -147,7 +149,7 @@ def measurements(run, mounted):
                           helper_peak_bytes=previous, helper_growth_bytes=h["peak_rss_growth_bytes"])
         stages[stage] = record
     # Take the maximum inside each trial before taking any cross-trial median.
-    peak = max(space[s] for s in STAGES[:-1])
+    peak = max(space[s] for s in order[:-1])
     ratio = run["payload_bytes_per_peak_backing_byte"]
     require(integer(run["max_open_physical_bytes"]) and peak == run["max_open_physical_bytes"]
             and positive(ratio) and isclose(ratio, run["logical_bytes"] / peak, rel_tol=1e-12),
@@ -155,9 +157,16 @@ def measurements(run, mounted):
     space.update(peak=peak, growth=peak - space["before_mapping"])
     total = dict(reader_cpu_ms=sum(s["reader_cpu_ms"] for s in stages.values()), reader_peak_bytes=reader_peak)
     if mounted:
-        space["ejected"] = run["after_eject_physical_bytes"]
+        if not scan_only:
+            space["ejected"] = run["after_eject_physical_bytes"]
         total.update(helper_cpu_ms=sum(s["helper_cpu_ms"] for s in stages.values()),
                      helper_peak_bytes=previous, helper_growth_bytes=previous - initial)
+    if not scan_only and "independent" in run:
+        trial = run["independent"]
+        fields(trial, "before_mapping samples max_open_physical_bytes payload_bytes_per_peak_backing_byte")
+        fields(trial["samples"], " ".join(SCAN_STAGES))
+        separate = measurements(dict(trial, logical_bytes=run["logical_bytes"]), mounted, scan_only=True)
+        stages["independent"] = dict(separate["full"], peak_disk_bytes=separate["space"]["peak"])
     return dict(space=space, total=total, **stages)
 
 
@@ -168,8 +177,10 @@ def collect(runs, archives):
     groups = {("native", None): []}
     groups.update({(engine, codec): [] for codec in CODECS for engine in ENGINES})
     match = ("logical_bytes", "reader_bytes", "payload_sha256", "macos", "architecture")
+    separate = "independent" in runs[0]
     for run in runs:
         key = identity(run, archives)
+        require(("independent" in run) == separate, "missing independent sequential read")
         require(all(run[k] == runs[0][k] for k in match), "different input, reader size or host")
         groups[key].append(measurements(run, key[1] is not None))
     require(all(groups.values()), "missing native control or live read configuration")
@@ -181,12 +192,12 @@ def collect(runs, archives):
         rows.append(dict(engine=engine, codec=codec, label=label, trials=len(trials), **data))
     for row in rows:
         row["native_per_peak"] = rows[0]["space"]["peak"] / row["space"]["peak"]
-        for stage in RANDOM + SCANS:
+        for stage in RANDOM + SCANS + (("independent",) if separate else ()):
             row[stage]["vs_native_pct"] = 100 * (row[stage]["wall_ms"] / rows[0][stage]["wall_ms"] - 1)
     info = {key: runs[0][key] for key in ("logical_bytes", "reader_bytes", "distinct_regions", "sample_count",
                                          "region_bytes", "architecture", "macos")}
     codecs = {key: f"{name} · {kib} KiB" for key, (name, kib) in CODECS.items()}
-    return dict(**info, rows=rows, codecs=codecs, content_matched=True)
+    return dict(**info, rows=rows, codecs=codecs, content_matched=True, independent_scan=separate)
 
 
 def markdown(data):
@@ -251,8 +262,21 @@ def markdown(data):
             r = row[stage]
             cells += [f'{r["wall_ms"]:.2f} ms', relative(row, stage), f'{r["mib_per_s"]:,.1f}']
         lines.append("| " + " | ".join(cells) + " |")
+    if report["independent_scan"]:
+        lines += ["", "### First scan on a separate remount", "",
+                  "This scan starts before any random reads. It includes SHA-256 verification. Native APFS "
+                  "reopens the copy. System caches may still be warm. These measurements are separate from "
+                  "the preceding read sequence and its resource totals.", "",
+                  "| Storage | Elapsed | vs APFS | MiB/s | Open peak | Reader CPU | Helper CPU |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+        for row in rows:
+            r = row["independent"]
+            helper = f'{r["helper_cpu_ms"]:.1f} ms' if row["codec"] else "—"
+            lines.append(f'| {row["label"]} | {r["wall_ms"]:.2f} ms | {relative(row, "independent")} | '
+                         f'{r["mib_per_s"]:,.1f} | {mb(r["peak_disk_bytes"])} | {r["reader_cpu_ms"]:.1f} ms | '
+                         f'{helper} |')
     lines += [
-        "", "### CPU and resident memory through close", "",
+        "", "### CPU and resident memory through close in the mixed read trial", "",
         "| Storage | Reader CPU | Reader peak RSS | Helper CPU | Helper peak RSS | Helper peak increase |",
         "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]

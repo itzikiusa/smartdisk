@@ -30,6 +30,16 @@ def fallback(path):
     return dict(fallback_configs=configurations, fallback_reopens=reopens)
 
 
+def read_ranges(path, configs):
+    pattern = r"Verified (\d+) read ranges and (\d+) rejected reads in (\d+) configurations\."
+    matches = re.findall(pattern, path.read_text())
+    require(len(matches) == 1, "missing range checks")
+    ranges, errors, total = map(int, matches[0])
+    require(total == configs * 3 and ranges == total * 214 and errors == total * 64,
+            "incomplete read ranges or missing injected failures")
+    return dict(range_configs=total, read_ranges=ranges, rejected_reads=errors)
+
+
 def checks(folder):
     require((folder / "passed.txt").read_text().strip() == "Passed SmartDisk checks (mounted=1, stress=1).",
             "requires a completed mounted stress run")
@@ -44,6 +54,7 @@ def checks(folder):
         report["fault_events"] = events[:-1]
         report["abi"] = abi(folder / (name + "-build.log"), name)
         report["fallback"] = fallback(folder / (name + "-direct.log"))
+        report["ranges"] = read_ranges(folder / (name + "-direct.log"), report["fallback"]["fallback_configs"])
         success = "Verified two mounted storage policies and three selected files after remount."
         require((folder / (name + "-copy.log")).read_text().count(success) == 1,
                 "missing mounted copy verification")

@@ -17,7 +17,7 @@ import time
 import traceback
 
 sys.dont_write_bytecode = True
-from paired import PairedBuild, schedule, helper_sample, check_log, CODECS, BLOCK_KIB
+from paired import PairedBuild, command_schedule, helper_sample, check_log, CODECS, BLOCK_KIB
 from run import GIB, HERE, remove_verified_scratch, require, tree, check_online
 from feedback import validate
 
@@ -236,6 +236,7 @@ class Command(PairedBuild):
 
 
 def experiment(args, folder):
+    helper_digest = hashlib.sha256(args.tool.read_bytes()).hexdigest()
     builders = {}
     for i, mode in enumerate(("native", *args.mode)):
         root = folder / f"case-{i}"
@@ -248,9 +249,7 @@ def experiment(args, folder):
     with ExitStack() as stack:
         for item in builders.values():
             item.start(stack)
-        for phase, tag, names in schedule(list(builders), args.edits):
-            if phase == "core-tests":
-                continue
+        for phase, tag, names in command_schedule(list(builders), args.edits, args.edit_order):
             rounds.append(dict(phase=phase, tag=tag, order=names))
             for name in names:
                 print(name, phase, tag or "", file=sys.stderr, flush=True)
@@ -265,10 +264,13 @@ def experiment(args, folder):
     for mode, item in builders.items():
         item.reopen(before[mode])
         trials[mode] = dict(config=item.config, samples=item.samples)
-    return dict(verified=True, schema=1, machine=platform.machine(), system=platform.mac_ver()[0],
+    require(hashlib.sha256(args.tool.read_bytes()).hexdigest() == helper_digest, "helper changed during trial")
+    return dict(verified=True, schema=1, helper_sha256=helper_digest,
+                machine=platform.machine(), system=platform.mac_ver()[0],
                 rustc=sp.check_output([args.cargo.with_name("rustc"), "--version"], text=True).strip(),
                 revision=args.revision, edits=args.edits, jobs=args.jobs, incremental=args.incremental,
-                edit_mode="varied" if args.varied_edits else "tag", keep_debug_info=args.keep_debug_info,
+                edit_order=args.edit_order, edit_mode="varied" if args.varied_edits else "tag",
+                keep_debug_info=args.keep_debug_info,
                 schedule=rounds, trials=trials)
 
 
@@ -282,6 +284,8 @@ def main():
     parser.add_argument("--edits", type=int, choices=range(1, 21), default=6)
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--varied-edits", action="store_true")
+    parser.add_argument("--edit-order", choices=("interleaved", "consecutive"), default="interleaved",
+                        help="alternate storage layouts or repeat edits in one checkout at a time")
     parser.add_argument("--keep-debug-info", action="store_true")
     parser.add_argument("--incremental", action="store_true")
     parser.add_argument("--codec", choices=CODECS, default="lzmesh")

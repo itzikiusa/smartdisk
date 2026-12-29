@@ -301,6 +301,10 @@ function safety() {
     metrics.fallback_configs = 'engine, codec and sharing combinations with injected compression failures';
     metrics.fallback_reopens = 'close and reopen checks of the resulting data';
   }
+  if (data.tests.range_configs) {
+    metrics.read_ranges = 'read ranges checked against original bytes with guards at both ends';
+    metrics.rejected_reads = 'reads rejected after altered, missing or incorrectly decoded records';
+  }
   if (data.tests.codec_rejections) {
     metrics.codec_rejections = 'rejected encodings replaced with verified original bytes in the LZMesh replay';
     metrics.replay_mounts = 'mounts of the replay volumes across Rust and Blood';

@@ -295,6 +295,10 @@ def correctness(checks):
         require(probe == checks["blood"]["fallback"] and n in range(2, 11, 2)
                 and probe["fallback_reopens"] == 13 * n, "inconsistent fallback results")
         totals.update(fallback_configs=2 * n, fallback_reopens=2 * probe["fallback_reopens"])
+        if any("ranges" in checks[e] for e in ENGINES):
+            expected = dict(range_configs=3 * n, read_ranges=3 * n * 214, rejected_reads=3 * n * 64)
+            require(all(checks[e].get("ranges") == expected for e in ENGINES), "incomplete read coverage")
+            totals.update({k: 2 * v for k, v in expected.items()})
     require(checks["ejection"]["verified"] and not checks["ejection"]["mounted"], "failed simulated eject")
     totals["simulated_ejects"] = len(checks["ejection"]["cases"])
     counts = checks["interop"]["counts"]

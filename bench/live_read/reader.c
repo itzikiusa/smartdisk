@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -100,7 +101,9 @@ static void sequential(const char *name, const unsigned char *data, size_t size)
     checkpoint(name, s, size, hash, NULL, 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    int scan_only = argc == 2 && !strcmp(argv[1], "--scan-only");
+    if (argc != 1 && !scan_only) return 1;
     struct start s = begin();
     int fd = open("payload", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     struct stat st;
@@ -110,10 +113,12 @@ int main(void) {
     void *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (map == MAP_FAILED) return 6;
     checkpoint("mapped", s, size, NULL, NULL, 0);
-    probe("random", map, size);
+    if (!scan_only) probe("random", map, size);
     sequential("full", map, size);
-    sequential("repeat", map, size);
-    probe("random_repeat", map, size);
+    if (!scan_only) {
+        sequential("repeat", map, size);
+        probe("random_repeat", map, size);
+    }
     s = begin();
     if (munmap(map, size) || close(fd)) return 7;
     checkpoint("closed", s, size, NULL, NULL, 1);

@@ -41,6 +41,11 @@ function renderLiveRead(data) {
     count(report.distinct_regions) + ' distinct 16 KiB regions. Per-load p50 and p95 include clock overhead. ' +
     'Totals include the sample digest. The repeat used the same offsets after both scans.', 'note');
   add(root, 'h3', 'Sequential reads including SHA-256 verification');
+  if (report.independent_scan) {
+    setup(root, 'independent');
+    add(root, 'p', 'The separate scan starts on a fresh remount before any random probes. Native APFS ' +
+      'reopens the file. Operating system caches may still be warm. The mixed read totals below exclude this scan.', 'note');
+  }
   setup(root, 'scans');
   add(root, 'p', 'Native APFS reopened its recent copy. SmartDisk ejected, verified offline and remounted. ' +
     'Neither trial flushed system or hardware caches. The first scan followed the random probes. ' +
@@ -82,6 +87,13 @@ function renderLiveRead(data) {
     display('random', ['First p50 / p95', 'First total', 'vs APFS', 'Repeat p50 / p95', 'Repeat total', 'vs APFS'],
       r => ['random', 'random_repeat'].flatMap(key => [latency(r[key].p50_ns) + ' / ' + latency(r[key].p95_ns),
         duration(r[key].wall_ms), relative(r, key)]));
+    if (report.independent_scan) {
+      display('independent', ['Separate scan', 'vs APFS', 'MiB/s', 'Open peak', 'Reader CPU', 'Helper CPU'], r => {
+        const s = r.independent;
+        return [duration(s.wall_ms), relative(r, 'independent'), format(s.mib_per_s), amount(s.peak_disk_bytes),
+          duration(s.reader_cpu_ms), r.codec ? duration(s.helper_cpu_ms) : '—'];
+      });
+    }
     display('scans', ['First scan', 'vs APFS', 'First MiB/s', 'Second scan', 'vs APFS', 'Second MiB/s'],
       r => ['full', 'repeat'].flatMap(key => [duration(r[key].wall_ms), relative(r, key), format(r[key].mib_per_s)]));
     costs();

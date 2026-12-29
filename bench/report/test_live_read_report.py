@@ -4,6 +4,7 @@ import json
 import unittest
 
 import live_read as live
+import read_tuning
 
 
 ARCHIVES = dict(blood="b" * 64, rust="c" * 64)
@@ -48,6 +49,49 @@ def evidence():
 
 
 class LiveReadReportTests(unittest.TestCase):
+    def test_independent_scan_is_matched_and_excluded_from_mixed_work(self):
+        rows = evidence()
+        for run in rows:
+            run["independent"] = {k: deepcopy(run[k]) for k in ("before_mapping", "max_open_physical_bytes",
+                                                                  "payload_bytes_per_peak_backing_byte")}
+            run["independent"]["samples"] = {k: deepcopy(run["samples"][k]) for k in live.SCAN_STAGES}
+        report = live.collect(rows, ARCHIVES)
+        self.assertTrue(report["independent_scan"])
+        blood = report["rows"][1]
+        self.assertEqual(blood["total"]["reader_cpu_ms"], 3)
+        self.assertEqual(blood["independent"]["vs_native_pct"], 100)
+        self.assertIn("First scan on a separate remount", "\n".join(live.markdown(dict(live_read=report))))
+        for change in (lambda row: row.pop("independent"),
+                       lambda row: row["independent"]["samples"].pop("closed"),
+                       lambda row: row["independent"]["samples"]["full"]["reader"].update(mib_per_s=27),
+                       lambda row: row["independent"].update(max_open_physical_bytes=27)):
+            broken = deepcopy(rows)
+            change(broken[1])
+            with self.assertRaises(ValueError):
+                live.collect(broken, ARCHIVES)
+
+    def test_read_variants_use_the_same_executable_and_a_balanced_native_control(self):
+        native = trial()
+        rewrite = dict(logical_bytes=live.MIB, macos=native["macos"], architecture=native["architecture"],
+                       artifact_sha256=DIGEST)
+        cases = [dict(kib=0, ahead=0, lanes=0, runs=[native]),
+                 dict(kib=512, ahead=1, lanes=4, runs=[trial("rust", "lzmesh")])]
+        group = dict(codec="lzmesh", cases=cases)
+        report = read_tuning.collect([group], ARCHIVES, rewrite)
+        self.assertEqual(report[0]["cases"][1]["scattered_ms"], 2)
+        self.assertIn("512 KiB · 1 ahead · 4 lanes", "\n".join(
+            read_tuning.markdown(dict(read_tuning=report))))
+        for bad in (dict(group, cases=cases + cases[1:]), dict(group, codec="lzbitmap"), dict(group, independent=True),
+                    dict(group, cases=list(reversed(cases)))):
+            with self.assertRaises(ValueError):
+                read_tuning.collect([bad], ARCHIVES, rewrite)
+        for update in (dict(kib=64), dict(ahead=-1), dict(lanes=3), dict(runs=[]),
+                       dict(runs=[trial("blood", "lzmesh")]),
+                       dict(runs=[dict(trial("rust", "lzmesh"), payload_sha256="a" * 64)])):
+            with self.assertRaises(ValueError):
+                read_tuning.collect([dict(group, cases=[cases[0], dict(cases[1], **update)])],
+                                    ARCHIVES, rewrite)
+
     def test_valid_shuffled_trials_and_privacy(self):
         inputs = evidence()[::-1]
         original = deepcopy(inputs)
