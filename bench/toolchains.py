@@ -29,6 +29,8 @@ def package_stats(helper):
     if len(text) != 1:
         raise ValueError("expected an individual Apple Silicon build")
     return dict(helper_bytes=helper.stat().st_size, helper_text_bytes=int(text[0]),
+                executable_sha256={name: hashlib.sha256((helper.parent / name).read_bytes()).hexdigest()
+                                   for name in ("SmartDisk", "smartdisk-volume", "smartdisk-inspect")},
                 app_bytes=sum(f.stat().st_size for f in files),
                 app_allocated_bytes=sum(f.stat().st_blocks * 512 for f in files),
                 icon_bytes=(app / "Contents/Resources/AppIcon.icns").stat().st_size)
