@@ -245,6 +245,69 @@ int sdi_verify(SDImageStore *s) {
     return error;
 }
 
+// One read snapshot, with a tagged control row for the independent mapping
+// count. SQLite can get a BLOB's length without reading its overflow pages.
+// Count references in the digest index to avoid sorting or materializing them.
+static int sharing_locked(SDImageStore *s, SDISharing *out) {
+    int error = batch_state(s, 0);
+    if (error) return error;
+    if (!sqlite3_get_autocommit(s->db)) return EBUSY;
+    const char *sql = s->config.shared ?
+        "SELECT 0,count(*),count(*) FILTER (WHERE payload IS NOT NULL OR slot<0 OR slot>=?1) FROM blocks"
+        " UNION ALL SELECT 1,(SELECT count(*) FROM blocks INDEXED BY block_by_digest"
+        " WHERE digest=o.digest),length(o.payload) FROM objects o" :
+        "SELECT 0,(SELECT count(*) FROM blocks),EXISTS(SELECT 1 FROM objects)"
+        " UNION ALL SELECT 1,slot >= 0 AND slot < ?1,length(payload) FROM blocks";
+    uint64_t limit = s->config.capacity / s->config.block_size;
+    sqlite3_stmt *st = NULL;
+    int rc = sqlite3_prepare_v2(s->db, sql, -1, &st, NULL);
+    if (rc == SQLITE_OK) rc = sqlite3_bind_int64(st, 1, (sqlite3_int64)limit);
+    SDISharing tally = {0};
+    uint64_t mapped = UINT64_MAX;
+    if (rc == SQLITE_OK) rc = sqlite3_step(st);
+    for (; rc == SQLITE_ROW; rc = sqlite3_step(st)) {
+        if (sqlite3_column_type(st, 1) != SQLITE_INTEGER || sqlite3_column_type(st, 2) != SQLITE_INTEGER) {
+            error = EILSEQ;
+            break;
+        }
+        uint64_t refs = (uint64_t)sqlite3_column_int64(st, 1);
+        uint64_t size = (uint64_t)sqlite3_column_int64(st, 2);
+        if (sqlite3_column_int(st, 0) == 0) {
+            if (mapped != UINT64_MAX || refs > limit || size) { error = EILSEQ; break; }
+            mapped = refs;
+            continue;
+        }
+        // A valid contribution is bounded by the remaining logical capacity.
+        // Reject orphans and malformed sizes before multiplying in C.
+        bool compressed = size < s->config.block_size;
+        if (!refs || refs > limit - tally.slots || size > s->config.block_size ||
+            (compressed && (!s->config.policy || size <= sizeof(SDHash)))) {
+            error = EILSEQ;
+            break;
+        }
+        tally.slots += refs;
+        tally.objects++;
+        tally.stored_bytes += size;
+        tally.unshared_bytes += refs * size;
+    }
+    if (!error && rc != SQLITE_DONE) error = sdi_sql_error(rc);
+    int finalized = sqlite3_finalize(st);
+    if (!error) error = sdi_sql_error(finalized);
+    if (!error && mapped != tally.slots) error = EILSEQ;  // Missing object
+    if (!error) *out = tally;
+    return error;
+}
+
+int sdi_sharing(SDImageStore *s, SDISharing *out) {
+    if (!out) return EINVAL;
+    *out = (SDISharing){0};
+    if (!s) return EINVAL;
+    pthread_mutex_lock(&s->mutex);
+    int error = sharing_locked(s, out);
+    pthread_mutex_unlock(&s->mutex);
+    return error;
+}
+
 // Reclaim SQLite pages made unused by block replacements. This does not
 // identify files deleted within APFS. Only call while the image is offline.
 int sdi_compact(SDImageStore *s) {

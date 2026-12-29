@@ -14,6 +14,8 @@ static uint8_t blocks[SLOTS][MAXIMUM], input[MAXIMUM], out[MAXIMUM], oracle[SLOT
 static size_t lengths[SLOTS];
 static SDImageBuffers buffers;
 
+int32_t sd_policy_available(uint32_t policy) { return sd_host_supports_policy(policy); }
+
 int32_t sd_fetch_block(uint64_t ctx, uint64_t slot, uint8_t *dst, size_t n) {
     assert(ctx == 42 && slot < SLOTS && lengths[slot] <= n);
     memcpy(dst, blocks[slot], lengths[slot]);
@@ -64,7 +66,7 @@ int main(int argc, char **argv) {
     const size_t size = (size_t)atoi(argv[3]);
     const uint32_t policy = (uint32_t)atoi(argv[4]);
     const unsigned count = (unsigned)atoi(argv[5]);
-    assert(mode >= 0 && mode <= 3 && size >= 4096 && size <= MAXIMUM && policy <= 3);
+    assert(mode >= 0 && mode <= 3 && size >= 4096 && size <= MAXIMUM && sd_policy_available(policy));
     calibrate();
     // Start with full raw blocks so the read case includes the copy, with
     // no preparatory engine invocation that could hide runtime startup.
@@ -76,9 +78,8 @@ int main(int argc, char **argv) {
         if (mode == 3) {
             // Form the compressed record independently, outside the measured
             // region, without initializing either language's runtime.
-            const compression_algorithm codecs[] = {0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP};
             assert(policy);
-            size_t n = compression_encode_buffer(blocks[s], size, oracle + s * size, size, NULL, codecs[policy]);
+            size_t n = compression_encode_buffer(blocks[s], size, oracle + s * size, size, NULL, sd_apple_codec(policy));
             assert(n > 0 && n + CC_SHA256_DIGEST_LENGTH < size);
             CC_SHA256(oracle + s * size, (CC_LONG)size, blocks[s] + n);
             lengths[s] = n + CC_SHA256_DIGEST_LENGTH;

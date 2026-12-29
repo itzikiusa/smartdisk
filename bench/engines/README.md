@@ -24,7 +24,7 @@ For a complete synthetic sweep, run the script without options. The default matr
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `--blocks` | `8,16,32` | Block sizes in KiB. Powers of two from 4 to 128 are supported. |
-| `--codecs` | `raw,lz4,lzfse,lzbitmap` | Raw control or codecs supplied by macOS. |
+| `--codecs` | All available | `raw,lz4,lzfse,lzbitmap` plus `lzmesh,lzraven` on macOS 27 or later. The full LZRaven sweep takes considerably longer. |
 | `--buffers` | `both` | `request` uses engine-owned scratch space per call. `reuse` uses the shared host allocation created before timing. Both libraries need both entry points. |
 | `--payloads` | `compressible,duplicate,entropy,zero` | Fixed-width structured records, repeated copies of one random 4 KiB page, pseudo-random data and zeros. Supplying `--file` adds `file` to this default. |
 | `--file` | omitted | Capture a regular file once, in memory, and send the same bytes to every file trial over stdin. JSON contains counts and timings only. |

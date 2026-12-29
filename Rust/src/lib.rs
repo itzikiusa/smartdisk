@@ -6,10 +6,12 @@ use std::{ffi::c_void, mem::MaybeUninit, panic::catch_unwind, slice};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use tests::{sd_fetch_block, sd_store_block};
+use tests::{sd_fetch_block, sd_policy_available, sd_store_block};
 
 #[cfg(not(test))]
 unsafe extern "C" {
+    // The host performs a runtime OS check. All policy numbers are safe to query.
+    safe fn sd_policy_available(policy: u32) -> i32;
     fn sd_fetch_block(context: u64, slot: u64, dst: *mut u8, size: usize) -> i32;
     fn sd_store_block(context: u64, slot: u64, src: *const u8, length: usize) -> i32;
 }
@@ -56,9 +58,11 @@ unsafe extern "C" {
 fn algorithm(policy: u32) -> Option<u32> {
     match policy {
         0 => Some(0),
-        1 => Some(0x100), // framed LZ4
-        2 => Some(0x801), // LZFSE
-        3 => Some(0x702), // LZBITMAP
+        1 => Some(0x100),                                     // framed LZ4
+        2 => Some(0x801),                                     // LZFSE
+        3 => Some(0x702),                                     // LZBITMAP
+        4 if sd_policy_available(policy) == 1 => Some(0xE05), // LZMESH
+        5 if sd_policy_available(policy) == 1 => Some(0xD05), // LZRAVEN
         _ => None,
     }
 }

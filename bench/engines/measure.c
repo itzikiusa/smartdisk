@@ -47,6 +47,8 @@ typedef struct {
 static Backend storage;
 static SDImageBuffers buffers;
 
+int32_t sd_policy_available(uint32_t policy) { return sd_host_supports_policy(policy); }
+
 int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t capacity) {
     if (context != (uintptr_t)&storage || !dst || capacity < storage.block ||
         slot >= storage.capacity / storage.block) return -1;
@@ -75,10 +77,11 @@ static uint64_t number(const char *text, uint64_t limit) {
 static Config parse(int argc, char **argv) {
     if (argc != 9) exit(invalid_arguments);
     Config c = {.capacity = number(argv[1], max_mib * 1024 * 1024), .block = number(argv[2], chunk),
-                .policy = (uint32_t)number(argv[3], 3), .count = number(argv[4], max_ops),
+                .policy = (uint32_t)number(argv[3], 5), .count = number(argv[4], max_ops),
                 .seed = number(argv[5], UINT64_MAX), .payload = (enum Payload)number(argv[6], file),
                 .workload = (enum Work)number(argv[7], hot_write), .reuse = number(argv[8], 1)};
-    if (!c.count || !c.capacity || c.capacity % chunk || c.block < page || (c.block & (c.block - 1)))
+    if (!c.count || !c.capacity || c.capacity % chunk || c.block < page || (c.block & (c.block - 1)) ||
+        !sd_policy_available(c.policy))
         exit(invalid_arguments);
     switch (c.workload) {
         case seq_read: case seq_write: c.length = chunk; break;
@@ -212,14 +215,14 @@ static Footprint verify(Config c, const uint8_t *expected, const uint8_t *out, c
 
     // Independently reproduce the size decision using Apple's public API.
     // Also check the callback bytes directly, independently of engine reads.
-    const compression_algorithm codec[] = {0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP};
+    const compression_algorithm codec = sd_apple_codec(c.policy);
     Footprint fp = {0};
     for (size_t at = 0; at < c.capacity; at += c.block) {
         size_t n = storage.lengths[at / c.block], wanted = c.block;
         const uint8_t *plain = expected + at, *saved = storage.data + at;
         if (!plain[0] && !memcmp(plain, plain+1, c.block-1)) wanted = 0;
         else if (c.policy) {
-            size_t size = compression_encode_buffer(scratch, c.block, plain, c.block, NULL, codec[c.policy]);
+            size_t size = compression_encode_buffer(scratch, c.block, plain, c.block, NULL, codec);
             if (size && size + CC_SHA256_DIGEST_LENGTH < c.block) wanted = size + CC_SHA256_DIGEST_LENGTH;
         }
         if (n != wanted) exit(footprint_mismatch);
@@ -232,7 +235,7 @@ static Footprint verify(Config c, const uint8_t *expected, const uint8_t *out, c
             uint8_t hash[CC_SHA256_DIGEST_LENGTH];
             CC_SHA256(plain, (CC_LONG)c.block, hash);
             if (!c.policy || n <= sizeof hash || memcmp(hash, saved + n - sizeof hash, sizeof hash) ||
-                compression_decode_buffer(scratch, c.block+1, saved, n - sizeof hash, NULL, codec[c.policy]) != c.block ||
+                compression_decode_buffer(scratch, c.block+1, saved, n - sizeof hash, NULL, codec) != c.block ||
                 memcmp(scratch, plain, c.block)) exit(payload_mismatch);
             fp.packed++;
         }

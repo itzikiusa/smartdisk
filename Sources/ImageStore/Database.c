@@ -24,11 +24,13 @@ int sdi_exec(sqlite3 *db, const char *sql) {
     return sdi_sql_error(sqlite3_exec(db, sql, NULL, NULL, NULL));
 }
 
+int32_t sd_policy_available(uint32_t policy) { return sd_host_supports_policy(policy); }
+
 static bool valid_config(SDImageConfig c) {
     return c.capacity > 0 && c.capacity <= (1ULL << 44) &&
            c.block_size >= 4096 && c.block_size <= 131072 &&
            !(c.block_size & (c.block_size - 1)) && !(c.capacity % c.block_size) &&
-           c.policy <= 3 && c.shared <= 1 && c.profile >= 1;
+           c.policy <= 5 && c.shared <= 1 && c.profile >= 1;
 }
 
 static int connect_db(const char *path, bool inspect_only, sqlite3 **db) {
@@ -112,7 +114,7 @@ static int describe(sqlite3 *db, SDImageConfig *config, SDHash *header, SDHash *
                 *config = c;
                 if (header) *header = actual;
                 if (manifest) memcpy(manifest->bytes, sum, 32);
-                error = 0;
+                error = sd_host_supports_policy(c.policy) ? 0 : ENOTSUP;
             }
         }
     }
@@ -181,6 +183,7 @@ static int open_store(const char *path, const SDImageConfig *create, SDImageStor
     *out = NULL;
     if (create) {
         if (!valid_config(*create)) return EINVAL;
+        if (!sd_host_supports_policy(create->policy)) return ENOTSUP;
         int fd = open(path, O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW | O_RDWR, 0600);
         if (fd < 0) return errno;
         close(fd);
@@ -196,7 +199,9 @@ static int open_store(const char *path, const SDImageConfig *create, SDImageStor
         // Keep 2 GiB in reserve on large disks, or 5% on small host volumes.
         s->reserve = (uint64_t)host.f_bsize * host.f_blocks / 20;
         if (s->reserve > (2ULL << 30)) s->reserve = 2ULL << 30;
-        error = connect_db(path, false, &s->db);
+        // Keep an unsupported codec or invalid header from triggering an
+        // implicit checkpoint on close. Only enable it for a usable writer.
+        error = connect_db(path, create == NULL, &s->db);
     }
     if (!error && !create) error = describe(s->db, &s->config, &s->header, &s->manifest);
     if (!error && create) {
@@ -232,6 +237,11 @@ static int open_store(const char *path, const SDImageConfig *create, SDImageStor
     };
     for (size_t i = 0; !error && i < STATEMENT_COUNT; i++) {
         error = sdi_sql_error(sqlite3_prepare_v2(s->db, statements[i], -1, &s->statements[i], NULL));
+    }
+    if (!error && !create) {
+        int disabled = 1;
+        if (sqlite3_db_config(s->db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 0, &disabled) != SQLITE_OK || disabled)
+            error = EIO;
     }
     if (error) {
         for (size_t i = 0; i < STATEMENT_COUNT; i++) sqlite3_finalize(s->statements[i]);

@@ -12,7 +12,9 @@ The script links the actual image store and selected engine. Build with `scripts
 
 ## What is covered
 
-- Each of the raw, LZ4, LZFSE and LZBITMAP policies runs with direct blocks and with deduplication.
+- Raw, LZ4, LZFSE and LZBitmap run with direct blocks and with deduplication. macOS 27 adds LZMesh and LZRaven.
+- On macOS 27 a separate build simulates the earlier codec set. It must refuse to create, describe or open either new format and leave the database and its pending WAL byte-identical after a writer is killed. The regular build then checks every recovered byte. This tests the compatibility branch on a newer Mac.
+- A sparse 4 TiB image exercises ten independent windows, including the 2 and 4 GiB boundaries, 70 and 180 GB, and the last byte. Check neighboring holes, retry partial writes and reopen across twelve configurations. This tests large addresses with only a small number of populated blocks.
 - A child writes and syncs a known pattern, verifies a second uncommitted edit, then terminates itself with SIGKILL. The parent reopens the store and compares every byte against the synced pattern. This tests process termination between sync points. It cannot establish behavior during power loss or hardware failure.
 - A separate child checkpoints a known image, queues a replacement and sets its own soft file-size limit to 8 KiB while SQLite commits the write-ahead log. The commit must fail. The child restores its limit and checks that the writer still refuses new work. The parent reopens and verifies the last checkpoint without filling the host disk.
 - Each configuration takes 92 deterministic unaligned edits across four reopenings. Checks include holes, duplicated objects, final-reference deletion, bounds, an invalid configuration and protection against replacing an existing store.

@@ -10,10 +10,18 @@ typedef struct SDImageStore SDImageStore;
 typedef struct {
     uint64_t capacity;
     uint32_t block_size;
-    uint32_t policy;   // 0 raw, 1 LZ4, 2 LZFSE, 3 LZBITMAP
+    uint32_t policy;   // 0 raw, 1 LZ4, 2 LZFSE, 3 LZBITMAP, 4 LZMESH, 5 LZRAVEN
     uint32_t shared;   // reuse identical blocks
-    uint32_t profile;  // 1 development, 2 builds, 3 databases
+    uint32_t profile;  // 1 development, 2 builds, 3 databases, 4 Go, 5 Rust
 } SDImageConfig;
+
+// Encoded payloads only. SQLite metadata and filesystem allocation are separate.
+typedef struct SDISharing {
+    uint64_t slots;           // Non-hole logical blocks
+    uint64_t objects;         // Stored payloads, one per slot without sharing
+    uint64_t stored_bytes;    // Each stored payload counted once
+    uint64_t unshared_bytes;  // Same encoded payloads counted once per reference
+} SDISharing;
 
 typedef struct {
     uint64_t reads, writes, read_bytes, written_bytes, syncs, commits, errors;
@@ -36,5 +44,8 @@ int sdi_compact(SDImageStore *store);
 // Recovery only. Caller has exclusive offline access and supplies a new path.
 int sdi_export(SDImageStore *store, const char *output_path);
 int sdi_verify(SDImageStore *store);
+// Offline only, immediately after successful verification under exclusive
+// ownership. Never commits pending writes. Returns zeroed statistics on error.
+int sdi_sharing(SDImageStore *store, SDISharing *out);
 int sdi_close(SDImageStore *store);
 #endif

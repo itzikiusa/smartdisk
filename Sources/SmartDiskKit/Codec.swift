@@ -2,8 +2,40 @@ import Compression
 import CryptoKit
 import Foundation
 
-public enum Codec: UInt8, Sendable, CaseIterable {
+public enum Codec: UInt8, Sendable, CaseIterable, Hashable, Codable {
     case raw = 0, lz4 = 1, lzfse = 2, lzbitmap = 3
+    case lzmesh = 4, lzraven = 5
+
+    public var isAvailable: Bool {
+        if #available(macOS 27, *) { return true }
+        return self != .lzmesh && self != .lzraven
+    }
+
+    public static var available: [Codec] { allCases.filter(\.isAvailable) }
+
+    public var name: String { String(describing: self) }
+
+    public var title: String {
+        switch self {
+        case .raw: "No compression"
+        case .lz4: "LZ4"
+        case .lzfse: "LZFSE"
+        case .lzbitmap: "LZBitmap"
+        case .lzmesh: "LZMesh"
+        case .lzraven: "LZRaven"
+        }
+    }
+
+    public var detail: String {
+        switch self {
+        case .raw: "Use for packaged media. Storage metadata still takes space."
+        case .lz4: "Fast writes and reads. Usually saves less space."
+        case .lzfse: "More compression work for files that change less often."
+        case .lzbitmap: "A balance of speed and space for build outputs."
+        case .lzmesh: "Try for smaller builds. Requires macOS 27 or later to reopen."
+        case .lzraven: "Slow writes for rarely changed files. Requires macOS 27 or later to reopen."
+        }
+    }
 
     public static let blockSize = 128 * 1024
 
@@ -12,11 +44,13 @@ public enum Codec: UInt8, Sendable, CaseIterable {
         case .raw, .lz4: COMPRESSION_LZ4
         case .lzfse: COMPRESSION_LZFSE
         case .lzbitmap: COMPRESSION_LZBITMAP
+        case .lzmesh: compression_algorithm(rawValue: 0xE05)
+        case .lzraven: compression_algorithm(rawValue: 0xD05)
         }
     }
 
     public func encode(_ input: Data) -> (codec: Codec, bytes: Data) {
-        guard self != .raw, input.count > SHA256.byteCount else { return (.raw, input) }
+        guard isAvailable, self != .raw, input.count > SHA256.byteCount else { return (.raw, input) }
         let capacity = input.count
         var output = Data(count: capacity)
         let count = output.withUnsafeMutableBytes { dst in
@@ -31,6 +65,7 @@ public enum Codec: UInt8, Sendable, CaseIterable {
     }
 
     public func decode(_ input: Data, size: Int) throws -> Data {
+        guard isAvailable else { throw CocoaError(.featureUnsupported) }
         guard (0...Self.blockSize).contains(size) else { throw CocoaError(.fileReadCorruptFile) }
         if self == .raw {
             guard input.count == size else { throw CocoaError(.fileReadCorruptFile) }

@@ -1,8 +1,22 @@
 use super::{sd_image_read, sd_image_write};
-use std::{ptr, slice};
+use std::{cell::Cell, ptr, slice};
 
 const SIZE: usize = 4096;
 const CAPACITY: u64 = 3 * SIZE as u64;
+
+// Standalone unit tests have no C host. Simulate availability only for
+// policy selection and empty requests, which never invoke an Apple codec.
+thread_local! {
+    static AVAILABLE_POLICY: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+pub(super) fn sd_policy_available(policy: u32) -> i32 {
+    assert!(
+        matches!(policy, 4 | 5),
+        "unexpected host availability check"
+    );
+    i32::from(AVAILABLE_POLICY.get() == Some(policy))
+}
 
 #[derive(Default)]
 struct Store {
@@ -130,7 +144,7 @@ fn reject_bad_geometry_before_touching_the_store() {
         (CAPACITY - 1, 4096, 0, 1),
         (CAPACITY, 4096, u64::MAX, 1),
         (CAPACITY, 4096, CAPACITY, 1),
-        (CAPACITY, 4096, 0, 4),
+        (CAPACITY, 4096, 0, 6),
     ] {
         // SAFETY: The invalid parameters describe geometry only. The buffer
         // and the test context remain valid for a one-byte read.
@@ -149,6 +163,31 @@ fn reject_bad_geometry_before_touching_the_store() {
     }
     assert_eq!(store.read(1, CAPACITY, &mut []), 1);
     assert_eq!(store.write(1, CAPACITY, &[]), 1);
+    assert_eq!((store.reads, store.writes), (0, 0));
+}
+
+#[test]
+fn gate_new_codecs_before_empty_requests_or_storage_access() {
+    let mut store = Store::default();
+    let mut out = [0x55];
+    for (policy, codec) in [(4, 0xE05), (5, 0xD05)] {
+        assert_eq!(super::algorithm(policy), None);
+        assert_eq!(store.read(policy, CAPACITY, &mut []), 0);
+        assert_eq!(store.write(policy, CAPACITY, &[]), 0);
+        assert_eq!(store.read(policy, 0, &mut out), 0);
+        assert_eq!(store.write(policy, 0, &[1]), 0);
+        assert_eq!(out, [0x55]);
+
+        AVAILABLE_POLICY.set(Some(policy));
+        assert_eq!(super::algorithm(policy), Some(codec));
+        assert_eq!(store.read(policy, CAPACITY, &mut []), 1);
+        assert_eq!(store.write(policy, CAPACITY, &[]), 1);
+        AVAILABLE_POLICY.set(None);
+    }
+    for unknown in [6, u32::MAX] {
+        assert_eq!(store.read(unknown, CAPACITY, &mut []), 0);
+        assert_eq!(store.write(unknown, CAPACITY, &[]), 0);
+    }
     assert_eq!((store.reads, store.writes), (0, 0));
 }
 

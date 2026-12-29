@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Standalone Mach-O allocator census. Timing uses the separate uninstrumented harness."""
 import argparse
+from hashlib import sha256
 import json
+import platform
 from pathlib import Path
 import subprocess
 import sys
@@ -28,11 +30,16 @@ def main():
     if sys.platform != "darwin" or not 1 <= args.operations <= 100000:
         parser.error("macOS and 1 to 100000 operations are required")
     count = 32 if args.smoke else args.operations
-    cases = [(1, 32768)] if args.smoke else [(policy, size) for policy in (1, 3, 2, 0)
-                                           for size in (8192, 16384, 32768, 65536)]
+    codecs = ("raw", "lz4", "lzfse", "lzbitmap")
+    if int(platform.mac_ver()[0].split(".")[0]) >= 27:
+        codecs += ("lzmesh", "lzraven")
+    cases = [(1, 32768)] if args.smoke else [(policy, size) for policy in range(len(codecs))
+                                           for size in (4096, 8192, 16384, 32768, 65536, 131072)]
     rows = []
     with tempfile.TemporaryDirectory(prefix="smartdisk-count-") as temp:
         probes = {engine: compile_probe(Path(temp), engine) for engine in ("blood", "rust")}
+        hashes = {engine: sha256((ROOT / ".build" / engine / "libsmartblocks.a").read_bytes()).hexdigest()
+                  for engine in probes}
         for policy, size in cases:
             for mode, label in enumerate(("read", "write", "partial_write", "compressed_read")):
                 if not policy and mode == 3:
@@ -48,9 +55,9 @@ def main():
                         if set(stats) != {"first", "warm", "setup"}:
                             raise ValueError("Incomplete allocation profile")
                         rows.append(dict(engine=engine, mode=label, block_bytes=size,
-                                         codec=("raw", "lz4", "lzfse", "lzbitmap")[policy],
+                                         codec=codecs[policy],
                                          buffers="reuse" if reuse else "request", **stats))
-    print(json.dumps(dict(verified=True, cases=len(rows), rows=rows), indent=2))
+    print(json.dumps(dict(verified=True, engine_builds=hashes, cases=len(rows), rows=rows), indent=2))
 
 
 if __name__ == "__main__":

@@ -17,6 +17,6 @@ The probe defines local Mach-O symbols for malloc, calloc, realloc, posix_memali
 - `peak_rss_bytes` is the process high-water mark from Darwin getrusage, including the C fixture and runtime. Use the uninstrumented engine and mounted benchmarks for timing and memory comparisons.
 - A warmed result of zero means no observed calls to those allocator entry points for those operations. It makes no claim about Swift, SQLite, macOS, compression-library internals or either language in general.
 
-Use `--smoke` for one LZ4 block size and 32 warmed operations. Changing an engine runtime or toolchain warrants a fresh symbol check with `nm -u` and calibration.
+Use `--smoke` for one LZ4 block size and 32 warmed operations. A full run covers every supported block size from 4 to 128 KiB and adds LZMesh and LZRaven on macOS 27 or later. Changing an engine runtime or toolchain warrants a fresh symbol check with `nm -u` and calibration.
 
 For a separate view of whole-process memory, `smartdisk-volume status` and `checkpoint` query Darwin's `malloc_zone_statistics` across allocator zones in the mounted helper. The paired workload measurements record bytes and blocks in use and reserved allocator bytes at the final checkpoint. They include the Swift and C host, SQLite and engine allocations still live at that point. They cannot tell how often an allocator was called or attribute a live block to an individual library. The helper's peak resident memory is a separate process high-water mark.

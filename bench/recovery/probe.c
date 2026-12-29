@@ -99,6 +99,13 @@ static void crash_test(const char *program, const char *path, SDImageConfig conf
     int status;
     CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
 
+    if (config.policy > 3) {
+        // The unsupported-codec reader must not checkpoint the stopped writer.
+        char *check[] = { "./legacy", (char *)path, NULL };
+        OK(posix_spawn(&pid, check[0], NULL, NULL, check, environ));
+        CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
     // The first write was synced. The second was deliberately never committed.
     memset(reference, 0, CAP);
     memset(reference, 'x', 3 * BLOCK);
@@ -436,7 +443,8 @@ static void test_corruption(const char *path, bool shared) {
 
 static void recovery(const char *program) {
     for (unsigned shared = 0; shared <= 1; shared++) {
-        for (unsigned policy = 0; policy <= 3; policy++) {
+        for (unsigned policy = 0; policy <= 5; policy++) {
+            if (!sd_policy_available(policy)) continue;
             char path[64];
             snprintf(path, sizeof(path), "recovery-%u-%u.sqlite", shared, policy);
             test_name = path;
@@ -455,6 +463,10 @@ static void recovery(const char *program) {
     SDImageStore *s = NULL;
     SDImageConfig config = {CAP - 1, BLOCK, 1, 1, 2};
     CHECK(sdi_create("invalid.sqlite", config, &s) != 0);
+    CHECK(access("invalid.sqlite", F_OK) < 0 && errno == ENOENT);
+    config.capacity = CAP;
+    config.policy = 6;
+    CHECK(sdi_create("invalid.sqlite", config, &s) == EINVAL);
     CHECK(access("invalid.sqlite", F_OK) < 0 && errno == ENOENT);
 }
 
@@ -528,6 +540,65 @@ static void sparse_import(void) {
     OK(sdi_close(s));
     CHECK(scalar("sparse.sqlite", "SELECT count(*) FROM blocks") == 2);
 }
+// High bits of a logical byte address must survive every layer, including
+// SQLite slot numbers, the occupancy map and a partial rewrite after reopen.
+// Only bounded windows of this sparse image contain test data.
+static void large_offsets(void) {
+    const uint64_t capacity = 1ULL << 42;
+    const uint64_t points[] = {
+        0, 1ULL << 31, 1ULL << 32, 1ULL << 33, 70000000000ULL, 180000000000ULL,
+        1ULL << 38, 1ULL << 40, 1ULL << 41, capacity
+    };
+    enum { windows = sizeof points / sizeof points[0], length = CAP };
+    static uint8_t expected[windows][length];
+    uint64_t starts[windows];
+    for (size_t i = 0; i < windows; i++) {
+        starts[i] = !i ? 0 : points[i] - (i == windows - 1 ? length : length / 2);
+    }
+    unsigned runs = 0;
+    for (unsigned shared = 0; shared <= 1; shared++) {
+        for (unsigned block = 4096; block <= 131072; block *= 2) {
+            char path[64];
+            snprintf(path, sizeof path, "large-%u-%u.sqlite", shared, block);
+            test_name = path;
+            SDImageConfig cfg = {capacity, block, 3, shared, shared ? 2u : 1u};
+            SDImageStore *s = NULL;
+            OK(sdi_create(path, cfg, &s));
+            for (unsigned i = 0; i < windows; i++) {
+                memset(expected[i], (int)(i + 1), length);
+                set_pattern(expected[i] + length / 3, length / 3, i + 10);
+                OK(sdi_write(s, starts[i], expected[i], length));
+            }
+            OK(sdi_sync(s));
+            CHECK(sdi_write(s, capacity - 1, zeros, 2) == EINVAL);
+            CHECK(sdi_read(s, UINT64_MAX - 4, buffer, 9) == EINVAL);
+            OK(sdi_close(s));
+            for (unsigned cycle = 0; cycle < 2; cycle++) {
+                OK(sdi_open(path, &s));
+                for (unsigned i = 0; i < windows; i++) {
+                    OK(sdi_read(s, starts[i], buffer, length));
+                    CHECK(!memcmp(buffer, expected[i], length));
+                    uint64_t hole = starts[i] ? starts[i] - length : length;
+                    OK(sdi_read(s, hole, buffer, length));
+                    CHECK(!memcmp(buffer, zeros, length));
+                    if (!cycle) {
+                        const size_t offset = length / 2 - 19;
+                        memset(expected[i] + offset, 0, 53);
+                        OK(sdi_write(s, starts[i] + offset, zeros, 53));
+                    }
+                }
+                OK(sdi_checkpoint(s));
+                OK(sdi_verify(s));
+                OK(sdi_close(s));
+            }
+            struct stat info;
+            CHECK(stat(path, &info) == 0 && info.st_size < 16 * 1024 * 1024);
+            runs++;
+        }
+    }
+    fprintf(stderr, "Passed sparse 4 TiB offset checks, %u configurations, %d windows each.\n", runs, windows);
+}
+
 #include "measure.inc"
 
 int main(int argc, char **argv) {
@@ -540,7 +611,7 @@ int main(int argc, char **argv) {
         // Child arguments name only disposable files in the current work directory.
         CHECK(strlen(argv[2]) == strlen("recovery-0-0.sqlite"));
         CHECK(!strncmp(argv[2], "recovery-", 9) && strchr("01", argv[2][9]) &&
-              argv[2][10] == '-' && strchr("0123", argv[2][11]) && !strcmp(argv[2] + 12, ".sqlite"));
+              argv[2][10] == '-' && strchr("012345", argv[2][11]) && !strcmp(argv[2] + 12, ".sqlite"));
         crash_writer(argv[2]);
         return 2;
     }
@@ -548,11 +619,12 @@ int main(int argc, char **argv) {
     failed_sync(argv[0]);
     recovery(argv[0]);
     sparse_import();
+    large_offsets();
     test_slot_index();
     test_image_config();
     test_stale_writer();
     for (unsigned shared = 0; shared <= 1; shared++) test_missing_mapping(shared);
-    for (unsigned policy = 1; policy <= 3; policy++)
+    for (unsigned policy = 1; policy <= 5; policy++) if (sd_policy_available(policy))
         for (unsigned kib = 32; kib <= 128; kib *= 2) test_parallel_rollback(kib, policy);
     fprintf(stderr, "All direct-store recovery checks passed.\n");
     if (argc == 2) benchmark();

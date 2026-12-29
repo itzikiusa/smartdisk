@@ -14,6 +14,15 @@ static uint8_t input[max_bytes], saved[max_bytes], output[max_bytes];
 static size_t lengths[max_bytes / page], capacity, block;
 static const uint64_t context = 1;
 
+// Standalone host callback required by the archive. Keep this historical
+// benchmark's original four-policy matrix stable across operating systems.
+int32_t sd_policy_available(uint32_t policy) {
+    if (policy <= 3) return 1;
+    if (policy > 5) return 0;
+    if (__builtin_available(macOS 27.0, *)) return 1;
+    return 0;
+}
+
 int32_t sd_fetch_block(uint64_t ctx, uint64_t slot, uint8_t *dst, size_t max) {
     assert(ctx == context && slot < capacity / block && max == block);
     memcpy(dst, saved + slot * block, lengths[slot]);

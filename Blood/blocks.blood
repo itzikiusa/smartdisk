@@ -4,6 +4,7 @@ namespace smartblocks
 // Slices cross the native boundary as a pointer and its length. The Apple
 // workspace uses @ptr because the codec already knows its required size.
 priv extern service Blocks {
+    fn available(policy: u32) -> i32 = "sd_policy_available"
     fn fetch(context: u64, slot: u64, mut destination: [u8]) -> i32 = "sd_fetch_block"
     fn store(context: u64, slot: u64, payload: [u8]) -> i32 = "sd_store_block"
     fn sha256(@ptr source: [u8], length: u32, @ptr mut result: [u8]) -> Option<std.ffi.MutPtr<u8>> = "CC_SHA256"
@@ -21,12 +22,16 @@ priv const RAW: u32 = 0
 priv const LZ4: u32 = 1
 priv const LZFSE: u32 = 2
 priv const LZBITMAP: u32 = 3
+priv const LZMESH: u32 = 4
+priv const LZRAVEN: u32 = 5
 
 priv fn algorithm(policy: u32) -> u32 {
     match policy {
         LZ4 => 0x100
         LZFSE => 0x801
         LZBITMAP => 0x702
+        LZMESH => 0xE05
+        LZRAVEN => 0xD05
         _ => 0
     }
 }
@@ -42,8 +47,14 @@ priv fn workspace_size(policy: u32, writing: bool) -> u64 needs { Blocks } {
 
 priv fn allowed(context: u64, capacity: u64, size: u64, offset: u64, count: u64, policy: u32) -> bool {
     context != 0 && size >= 4096 && size <= 131072 && (size & (size - 1)) == 0
-        && capacity > 0 && capacity % size == 0 && policy <= LZBITMAP
+        && capacity > 0 && capacity % size == 0 && policy <= LZRAVEN
         && offset <= capacity && count <= capacity - offset
+}
+
+// Only the macOS 27 codecs need a runtime lookup. Check before asking
+// Apple for scratch sizes, including for requests using borrowed buffers.
+priv fn supported(policy: u32) -> bool needs { Blocks } {
+    policy <= LZBITMAP || Blocks.available(policy) == 1
 }
 
 priv fn empty_block(data: [u8]) -> bool {
@@ -116,8 +127,9 @@ priv fn read_body(context: u64, block_size: u64, offset: u64, mut dst: [u8], pol
 @export("sd_image_read")
 pub fn read(context: u64, capacity: u64, block_size: u64, offset: u64, mut dst: [u8], policy: u32) -> i32 {
     if !allowed(context, capacity, block_size, offset, dst.len(), policy) { return 0 }
-    if dst.len() == 0 { return 1 }
     provide { Blocks } {
+        if !supported(policy) { return 0 }
+        if dst.len() == 0 { return 1 }
         let workspace = Vec.zeroed_u8(workspace_size(policy, false))
         let packed = Vec.zeroed_u8(block_size)
         let plain = Vec.zeroed_u8(block_size + 1)
@@ -129,9 +141,10 @@ pub fn read(context: u64, capacity: u64, block_size: u64, offset: u64, mut dst: 
 pub fn read_reuse(context: u64, capacity: u64, block_size: u64, offset: u64, mut dst: [u8], policy: u32,
     mut workspace: [u8], mut packed: [u8], mut plain: [u8]) -> i32 {
     if !allowed(context, capacity, block_size, offset, dst.len(), policy) { return 0 }
-    if dst.len() == 0 { return 1 }
-    if packed.len() != block_size || plain.len() != block_size + 1 { return 0 }
     provide { Blocks } {
+        if !supported(policy) { return 0 }
+        if dst.len() == 0 { return 1 }
+        if packed.len() != block_size || plain.len() != block_size + 1 { return 0 }
         if workspace.len() < std.num.max(16, workspace_size(policy, false)) { return 0 }
         read_body(context, block_size, offset, mut dst, policy, mut workspace, mut packed, mut plain)
     }
@@ -160,8 +173,9 @@ priv fn write_body(context: u64, block_size: u64, offset: u64, src: [u8], policy
 @export("sd_image_write")
 pub fn write(context: u64, capacity: u64, block_size: u64, offset: u64, src: [u8], policy: u32) -> i32 {
     if !allowed(context, capacity, block_size, offset, src.len(), policy) { return 0 }
-    if src.len() == 0 { return 1 }
     provide { Blocks } {
+        if !supported(policy) { return 0 }
+        if src.len() == 0 { return 1 }
         // An aligned overwrite never reads the previous value.
         let workspace = Vec.zeroed_u8(workspace_size(policy, true))
         let check = Vec.zeroed_u8(if policy != RAW { block_size + 1 } else { 0 })
@@ -176,9 +190,10 @@ pub fn write(context: u64, capacity: u64, block_size: u64, offset: u64, src: [u8
 pub fn write_reuse(context: u64, capacity: u64, block_size: u64, offset: u64, src: [u8], policy: u32,
     mut workspace: [u8], mut packed: [u8], mut plain: [u8], mut check: [u8]) -> i32 {
     if !allowed(context, capacity, block_size, offset, src.len(), policy) { return 0 }
-    if src.len() == 0 { return 1 }
-    if packed.len() != block_size || plain.len() != block_size + 1 || check.len() != block_size + 1 { return 0 }
     provide { Blocks } {
+        if !supported(policy) { return 0 }
+        if src.len() == 0 { return 1 }
+        if packed.len() != block_size || plain.len() != block_size + 1 || check.len() != block_size + 1 { return 0 }
         if workspace.len() < std.num.max(16, workspace_size(policy, true)) { return 0 }
         write_body(context, block_size, offset, src, policy, mut workspace, mut packed, mut plain, mut check)
     }
@@ -194,8 +209,20 @@ test "bounds and arithmetic reject invalid geometry before accessing content" {
     assert !allowed(1, 131072, 4096, std.u64.MAX, 1, 1)
     assert !allowed(1, 131071, 4096, 0, 1, 1)
     assert allowed(1, 131072, 4096, 0, 1, 3)
-    assert !allowed(1, 131072, 4096, 0, 1, 4)
+    assert allowed(1, 131072, 4096, 0, 1, 4)
+    assert allowed(1, 131072, 4096, 0, 1, 5)
+    assert !allowed(1, 131072, 4096, 0, 1, 6)
     assert !allowed(0, 131072, 4096, 0, 1, 1)
+}
+
+test "policy ids select their exact Apple buffer codec" {
+    assert algorithm(0) == 0
+    assert algorithm(1) == 0x100
+    assert algorithm(2) == 0x801
+    assert algorithm(3) == 0x702
+    assert algorithm(4) == 0xE05
+    assert algorithm(5) == 0xD05
+    assert algorithm(6) == 0
 }
 
 test "sparse detection checks first and last byte" {

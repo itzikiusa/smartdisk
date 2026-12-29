@@ -6,6 +6,25 @@
 #include <errno.h>
 #include <stdlib.h>
 
+// The last two buffer codecs were introduced on macOS 27. Keep the IDs
+// separate from the SDK constants so older SDKs can compile the host.
+static inline int32_t sd_host_supports_policy(uint32_t policy) {
+    if (policy <= 3) return 1;
+    if (policy > 5) return 0;
+#ifndef SD_TEST_LEGACY_CODECS
+    if (__builtin_available(macOS 27.0, *)) return 1;
+#endif
+    return 0;
+}
+
+static inline compression_algorithm sd_apple_codec(uint32_t policy) {
+    static const compression_algorithm codecs[] = {
+        0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP,
+        (compression_algorithm)0xE05, (compression_algorithm)0xD05
+    };
+    return sd_host_supports_policy(policy) ? codecs[policy] : 0;
+}
+
 // One allocation per active lane. The caller serializes reuse. None of the
 // borrowed slices can alias each other or the request's input/output buffer.
 typedef struct {
@@ -14,11 +33,10 @@ typedef struct {
 } SDImageBuffers;
 
 static inline int sd_buffers_create(SDImageBuffers *b, size_t size, uint32_t policy) {
-    if (!b || size < 4096 || size > 131072 || (size & (size - 1)) || policy > 3) return EINVAL;
+    if (!b || size < 4096 || size > 131072 || (size & (size - 1)) || !sd_host_supports_policy(policy)) return EINVAL;
     size_t need = policy ? 32 : 16;
     if (policy) {
-        compression_algorithm algorithm = policy == 1 ? COMPRESSION_LZ4 :
-            policy == 2 ? COMPRESSION_LZFSE : COMPRESSION_LZBITMAP;
+        compression_algorithm algorithm = sd_apple_codec(policy);
         size_t x = compression_encode_scratch_buffer_size(algorithm);
         size_t y = compression_decode_scratch_buffer_size(algorithm);
         if (need < x) need = x;

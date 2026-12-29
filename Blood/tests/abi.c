@@ -20,7 +20,23 @@
 #include <string.h>
 
 enum { slots = 8, maximum = 131072, digest_bytes = CC_SHA256_DIGEST_LENGTH };
-static const compression_algorithm algorithms[] = {0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP};
+// Numeric IDs keep this probe buildable with SDKs predating macOS 27.
+static const compression_algorithm algorithms[] = {
+    0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP,
+    (compression_algorithm)0xE05, (compression_algorithm)0xD05
+};
+static unsigned legacy_queries, new_queries;
+static int force_unavailable;
+
+int32_t sd_policy_available(uint32_t policy) {
+    if (policy <= 3) { legacy_queries++; return 1; }
+    if (policy > 5) return 0;
+    new_queries++;
+    if (force_unavailable) return 0;
+    if (__builtin_available(macOS 27.0, *)) return 1;
+    return 0;
+}
+
 typedef struct {
     uint8_t data[maximum];
     size_t used;
@@ -35,7 +51,7 @@ static Memory disk;
 static uint8_t model[slots * maximum], transfer[slots * maximum], output[slots * maximum + 1];
 static const uint64_t context = 42;
 static uint32_t state = 1;
-static unsigned injected;
+static unsigned injected, tampered, randomized;
 
 // The executable interposes Apple's entry points only in this ABI test.
 // Forward to libcompression, then optionally spoil a successful decode.
@@ -59,6 +75,7 @@ static void track_scratch(void *scratch) {
 
 size_t compression_encode_buffer(uint8_t *dst, size_t cap, const uint8_t *src, size_t n,
                                  void *scratch, compression_algorithm codec) {
+    assert(!force_unavailable);
     if (probe.active) {
         track_scratch(scratch);
         probe.encodes++;
@@ -73,6 +90,7 @@ size_t compression_encode_buffer(uint8_t *dst, size_t cap, const uint8_t *src, s
 
 size_t compression_decode_buffer(uint8_t *dst, size_t cap, const uint8_t *src, size_t n,
                                  void *scratch, compression_algorithm codec) {
+    assert(!force_unavailable);
     size_t decoded = apple_decode(dst, cap, src, n, scratch, codec);
     if (probe.active) {
         track_scratch(scratch);
@@ -140,6 +158,33 @@ static int32_t engine_write(uint64_t ctx, uint64_t capacity, uint64_t size, uint
                             const uint8_t *src, size_t length, uint32_t policy) {
     if (reuse) return sd_buffered_write(&buffers, ctx, capacity, size, at, src, length, policy);
     return sd_image_write(ctx, capacity, size, at, src, length, policy);
+}
+
+// Always exercise pre-27 behavior, including on current macOS. Call the
+// exported functions directly so rejection cannot come from host wrappers.
+static void unavailable_guard(void) {
+    const size_t size = 4096;
+    disk.size = size;
+    SDImageBuffers b = {0};
+    assert(!sd_buffers_create(&b, size, 1));
+    force_unavailable = 1;
+    for (uint32_t policy = 4; policy <= 5; policy++) {
+        unsigned queries = new_queries;
+        output[0] = 0xcc;
+        rejected(sd_image_read(context, size, size, 0, output, 1, policy));
+        rejected(sd_image_write(context, size, size, 0, transfer, 1, policy));
+        rejected(sd_image_read_reuse(context, size, size, 0, output, 1, policy,
+                                      b.workspace, b.workspace_bytes, b.packed, size, b.plain, size + 1));
+        rejected(sd_image_write_reuse(context, size, size, 0, transfer, 1, policy,
+                                       b.workspace, b.workspace_bytes, b.packed, size, b.plain, size + 1,
+                                       b.check, size + 1));
+        rejected(sd_image_read(context, size, size, size, NULL, 0, policy));
+        rejected(sd_image_write(context, size, size, size, NULL, 0, policy));
+        assert(new_queries == queries + 6);
+        assert(output[0] == 0xcc && !disk.gets && !disk.puts);
+    }
+    force_unavailable = 0;
+    sd_buffers_destroy(&b);
 }
 
 static void compare(uint32_t policy, size_t at, size_t length) {
@@ -233,6 +278,7 @@ static void record_guard(uint32_t policy) {
     const size_t n = record->used - digest_bytes;
     for (size_t i = 0; i < digest_bytes; i++) {
         record->data[n+i] ^= 1;
+        tampered++;
         reject_record(policy);
         record->data[n+i] ^= 1;
     }
@@ -271,6 +317,7 @@ static void length_guard(uint32_t policy) {
 }
 
 static void exercise(size_t size, uint32_t policy) {
+    unsigned old_queries = legacy_queries;
     memset(&disk, 0, sizeof disk);
     disk.size = size;
     size_t capacity = slots * size;
@@ -306,7 +353,9 @@ static void exercise(size_t size, uint32_t policy) {
     assert(disk.block[slots - 1].used == 0);
 
     // Check overlapping reads and writes against an independent byte array.
-    for (size_t iteration = 0; iteration < 80; iteration++) {
+    const size_t edits = 80;
+    for (size_t iteration = 0; iteration < edits; iteration++) {
+        randomized++;
         size_t at = next() % capacity;
         size_t length = next() % (2 * size + 1);
         if (length > capacity - at) length = capacity - at;
@@ -323,7 +372,8 @@ static void exercise(size_t size, uint32_t policy) {
     ok(engine_write(context, capacity, size, capacity, NULL, 0, policy));
     rejected(engine_write(context, capacity, size, capacity, transfer, 1, policy));
     rejected(engine_read(context, capacity, size, UINT64_MAX, output, 1, policy));
-    rejected(engine_read(context, capacity, size, 0, output, 1, 4));
+    rejected(engine_read(context, capacity, size, 0, output, 1, 6));
+    rejected(engine_write(context, capacity, size, 0, transfer, 1, UINT32_MAX));
     rejected(engine_write(context, capacity, 0, 0, transfer, 1, policy));
     assert(disk.gets == gets && disk.puts == puts);
     disk.fetch_error = -1;
@@ -339,6 +389,7 @@ static void exercise(size_t size, uint32_t policy) {
     disk.block[0].used = 1;
     rejected(engine_read(context, capacity, size, 0, output, 1, policy));
     if (policy) length_guard(policy);
+    assert(legacy_queries == old_queries);
 }
 
 // The transport invokes the exported runtime from a native worker thread.
@@ -369,13 +420,21 @@ int main(void) {
     apple_decode = (Codec)dlsym(RTLD_NEXT, "compression_decode_buffer");
     assert(apple_encode && apple_decode);
     assert(apple_encode != compression_encode_buffer && apple_decode != compression_decode_buffer);
-    for (uint32_t policy = 0; policy <= 3; policy++) {
+    unavailable_guard();
+    unsigned policies = 0;
+    for (uint32_t policy = 0; policy <= 5; policy++) {
+        if (policy >= 4 && !sd_policy_available(policy)) continue;
+        policies++;
         pthread_t tid;
         assert(pthread_create(&tid, NULL, worker, &policy) == 0);
         assert(pthread_join(tid, NULL) == 0);
     }
-    assert(injected == 576);
-    printf(ENGINE_NAME " C ABI tests passed (4 policies, 6 block sizes, 3840 randomized writes, "
-           "%u injected decoder errors, 1152 digest tamper cases).\n", injected);
+    // Keep the original four-policy coverage independently enforced.
+    assert(policies == 4 || policies == 6);
+    assert(randomized == policies * 6u * 2u * 80u);
+    assert(injected == (policies - 1) * 6u * 2u * 16u);
+    assert(tampered == (policies - 1) * 6u * 2u * 32u);
+    printf(ENGINE_NAME " C ABI tests passed (%u policies, 6 block sizes, %u randomized writes, "
+           "%u injected decoder errors, %u digest tamper cases).\n", policies, randomized, injected, tampered);
     return 0;
 }

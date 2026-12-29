@@ -16,6 +16,10 @@ This checks formatting and Clippy, runs unit tests, builds the release archive a
 
 ## Request contract
 
+The host supplies `int32_t sd_policy_available(uint32_t policy)`. The engine calls it only for LZMESH (policy 4) and LZRAVEN (policy 5), which require macOS 27 or later. Only a return value of 1 enables the requested codec. Every entry point rejects an unavailable or unknown policy before accessing storage, even for an empty request. Raw (0), LZ4 (1), LZFSE (2) and LZBITMAP (3) use their existing paths.
+
+Standalone Rust tests simulate both availability results without sending new codec identifiers to an older OS. The C ABI probe uses the host runtime check for real codec operations.
+
 The host owns a nonzero context, serializes its requests, keeps each input immutable and each output exclusive, and releases no buffer before a call finishes. The callbacks borrow pointers for the duration of one call. A return value of 1 denotes success. After a failure, discard the entire read destination or roll back the entire write transaction, including any already processed prefix. The Rust boundary catches unwinding panics and returns 0. Process termination and invalid native pointers cannot be recovered this way.
 
 SmartDisk/3 supports block sizes from 4 to 128 KiB in powers of two. A compressed record contains the encoded stream followed by 32 bytes of SHA-256 over the full original block. The engine stores it only when this complete record is shorter than the block. Full-length records are raw and empty records denote holes.

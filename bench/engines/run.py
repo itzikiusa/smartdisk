@@ -2,6 +2,7 @@
 """Compare both release archives through one compiled C workload on macOS."""
 
 import argparse
+from hashlib import sha256
 import json
 import math
 import os
@@ -19,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ENGINES = ("blood", "rust")
 BUFFERS = ("request", "reuse")
 # Numeric IDs match measure.c and SmartBlocksABI.h.
-CODECS = ("raw", "lz4", "lzfse", "lzbitmap")
+CODECS = ("raw", "lz4", "lzfse", "lzbitmap", "lzmesh", "lzraven")
 PAYLOADS = ("compressible", "duplicate", "entropy", "zero", "file")
 WORKLOADS = ("seq_read", "seq_write", "random_read", "random_write",
              "partial_write", "hot_read", "hot_write")
@@ -70,8 +71,10 @@ def arguments():
     blocks = choices(args.blocks or ("16" if args.smoke else "8,16,32"),
                      ("4", "8", "16", "32", "64", "128"), parser, "--blocks")
     args.blocks = [1024 * int(b) for b in blocks]
-    args.codecs = choices(args.codecs or ("lz4" if args.smoke else ",".join(CODECS)),
-                          CODECS, parser, "--codecs")
+    major = int(platform.mac_ver()[0].split(".")[0] or "0")
+    available_codecs = CODECS if major >= 27 else CODECS[:4]
+    args.codecs = choices(args.codecs or ("lz4" if args.smoke else ",".join(available_codecs)),
+                          available_codecs, parser, "--codecs")
     available = PAYLOADS if args.file else PAYLOADS[:-1]
     args.payloads = choices(args.payloads or ",".join(available), available, parser, "--payloads")
     if args.file and "file" not in args.payloads:
@@ -112,7 +115,8 @@ def build(directory):
         binaries[name] = directory / name
         subprocess.run([*cc, obj, lib, "-lcompression", "-liconv", "-o", binaries[name]],
                        cwd=ROOT, check=True)
-    return binaries
+    revisions = {name: sha256((ROOT / archive).read_bytes()).hexdigest() for name, archive in libraries.items()}
+    return binaries, revisions
 
 
 def one_process(executable, command, data):
@@ -214,8 +218,9 @@ def main():
     cases = list(product(args.blocks, args.codecs, args.payloads, args.workloads, args.buffers))
     failures = 0
     with tempfile.TemporaryDirectory(prefix="smartdisk-engines-") as work:
-        binaries = build(Path(work))
+        binaries, revisions = build(Path(work))
         emit(dict(type="start", schema=1, machine=platform.machine(), macos=platform.mac_ver()[0],
+                  engine_builds=revisions,
                   seed=args.seed, cases=len(cases), rounds=args.rounds, operations=args.ops,
                   buffers=args.buffers, processes=len(cases) * args.rounds * 2))
         for i, case in enumerate(cases):

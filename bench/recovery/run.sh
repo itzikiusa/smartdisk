@@ -21,8 +21,15 @@ esac
 umask 077
 work=$(mktemp -d "${TMPDIR:-/tmp}/smartdisk-recovery.XXXXXXXX")
 trap 'find "$work" -maxdepth 1 -type f -delete; rmdir "$work"' EXIT
+xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -DSD_TEST_LEGACY_CODECS -Wall -Wextra -Werror -O2 \
+    -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/legacy.c \
+    "$library" -lcompression -lsqlite3 -o "$work/legacy"
 xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
     -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/probe.c \
     "$library" -lcompression -lsqlite3 -o "$work/probe"
+xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
+    -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/sharing.c \
+    "$library" -lcompression -lsqlite3 -o "$work/sharing"
 cd "$work"
 ./probe "$@"
+./sharing

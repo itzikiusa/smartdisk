@@ -17,9 +17,10 @@ struct VolumeOptions {
             guard let argument = values.next() else { throw Problem(usage) }
             switch flag {
             case "--codec" where codec == nil:
-                guard let value = Codec.allCases.first(where: { String(describing: $0) == argument }) else {
-                    throw Problem("Choose lz4, lzbitmap, lzfse or raw.")
+                guard let value = Codec.allCases.first(where: { $0.name == argument }) else {
+                    throw Problem("Choose " + Codec.available.map(\.name).joined(separator: ", ") + ".")
                 }
+                guard value.isAvailable else { throw Problem("This codec requires macOS 27 or later.") }
                 codec = value
             case "--block-kib" where blockBytes == nil:
                 guard let kib = UInt32(argument), (4...128).contains(kib), kib.nonzeroBitCount == 1 else {
@@ -87,6 +88,7 @@ struct Snapshot: Codable {
     let codec: String
     let shared_blocks: Bool
     let host_available_bytes: UInt64
+    var sharing: BlockSharing?
 
     func json() throws -> Data {
         let encoder = JSONEncoder()
@@ -148,7 +150,9 @@ struct Workspace {
         // Inspect this before SQLite can create an empty WAL during open.
         hadJournalData = journalData
         var config = SDImageConfig()
-        try check(sdi_describe(database, &config), "Reading the volume configuration")
+        let described = sdi_describe(database, &config)
+        if described == ENOTSUP { throw Problem("This volume's codec requires macOS 27 or later.") }
+        try check(described, "Reading the volume configuration")
         guard let profile = Registry.standard.extensions.first(where: { $0.volumeID == config.profile }) else { throw Problem("Unknown storage profile.") }
         self.config = config
         self.profile = profile
@@ -242,17 +246,27 @@ struct Workspace {
         var imageStore: OpaquePointer?
         try check(sdi_open(image, &imageStore), "Opening the image")
         let verify = sdi_verify(imageStore)
+        // Counting distinct objects scans the image. Keep this out of
+        // live status, checkpoints and the path that serves compiler I/O.
+        let measure = verify == 0 && !compact && export == nil
+        var totals = SDISharing()
+        let measured = measure ? sdi_sharing(imageStore, &totals) : 0
         let result = compact && verify == 0 ? sdi_compact(imageStore) : 0
         let finalCheck = compact && verify == 0 && result == 0 ? sdi_verify(imageStore) : 0
         let exported = export.map { verify == 0 ? sdi_export(imageStore, $0) : 0 } ?? 0
         let closed = sdi_close(imageStore)
         try check(verify, "Verifying the stored blocks")
+        try check(measured, "Measuring shared blocks")
         try check(result, "Reclaiming empty backing pages")
         try check(finalCheck, "Checking the compacted image")
         try check(closed, "Closing the image")
         try check(exported, "Exporting the recovery image")
+        let counts = measure ? try BlockSharing(slots: totals.slots, objects: totals.objects,
+                                                storedBytes: totals.stored_bytes, unsharedBytes: totals.unshared_bytes) : nil
         try check(sd_mark_clean(), "Completing verification")
-        return try snapshot(mounted: false, interrupted: interrupted)
+        var state = try snapshot(mounted: false, interrupted: interrupted)
+        state.sharing = counts
+        return state
     }
 
     func snapshot(mounted: Bool, cleanupPending: Bool = false, backend: OpaquePointer? = nil,
