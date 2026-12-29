@@ -48,7 +48,8 @@ def main():
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
     before, after = result["source_bytes"], result["packed_bytes"]
-    print(f'Verified {result["files"]:,} files ({result["logical_bytes"]:,} bytes). '
+    print(f'Verified {result["files"]:,} distinct files ({result["logical_bytes"]:,} bytes) '
+          f'and {result["hard_link_aliases"]:,} extra hard link names. '
           f'{result["compressed_files"]:,} files have the compression flag.')
     print(f"The source inventory uses {before:,} bytes and the copy uses {after:,} bytes.")
     if before and after:

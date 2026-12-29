@@ -7,6 +7,7 @@ copy before publishing a new directory with RENAME_EXCL. Never delete or
 replace a source entry, even when packing fails.
 """
 from contextlib import contextmanager
+from collections import Counter
 import ctypes
 import errno
 import os
@@ -73,13 +74,30 @@ def opened(path, *, directory=False, expected=None):
         os.close(fd)
 
 
-def safe_entry(info, device):
+def safe_entry(info, device, *, check_links_later=False):
     require(info.st_dev == device and info.st_uid == os.geteuid() and not info.st_flags & DATALESS,
             "unexpected device, owner or cloud placeholder")
     require(not info.st_mode & (stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX | stat.S_IWOTH),
             "unexpected cache permissions")
-    require(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+    require(stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and
+            (info.st_nlink == 1 or check_links_later and info.st_nlink > 1)),
             "unsupported link, mount or special cache entry")
+
+
+def hard_links(entries):
+    """Accept only complete groups. A single unseen alias can refer outside the cache."""
+    links, first, counts = {}, {}, Counter()
+    for name, info in entries.items():
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink == 1:
+            continue
+        counts[info.st_ino] += 1
+        prior = first.setdefault(info.st_ino, name)
+        require(stamp(entries[prior]) == stamp(info), "inconsistent hard link metadata")
+        if name != prior:
+            links[name] = prior
+    require(all(counts[key] == entries[name].st_nlink for key, name in first.items()),
+            "hard link outside the cache or missing from the inventory")
+    return links
 
 
 def inventory(root):
@@ -92,15 +110,17 @@ def inventory(root):
         def visit(fd, folder):
             for name in sorted(os.listdir(fd)):
                 item = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                safe_entry(item, start.st_dev)
+                safe_entry(item, start.st_dev, check_links_later=True)
                 relative = folder / name
                 entries[relative] = item
                 if stat.S_ISDIR(item.st_mode):
                     with opened(root / relative, directory=True, expected=item) as child:
                         visit(child, relative)
-                else:
-                    usage.visit(root / relative, item)
         visit(pin, Path("."))
+    aliases = hard_links(entries)
+    for name, info in entries.items():
+        if stat.S_ISREG(info.st_mode) and name not in aliases:
+            usage.visit(root / name, info)
     return entries, usage.fields()["apfs_unique_bytes"]
 
 
@@ -112,10 +132,10 @@ def candidate(s):
 def snapshot(source, entries, raw):
     # Numeric names avoid exposing paths to the recursive system copier.
     # Never transform a file with application-specific extended attributes.
-    names = {}
+    names, aliases = {}, hard_links(entries)
     with opened(raw, directory=True) as dst:
         for rel, info in entries.items():
-            if stat.S_ISREG(info.st_mode) and candidate(info):
+            if rel not in aliases and stat.S_ISREG(info.st_mode) and candidate(info):
                 with opened(source / rel, expected=info) as fd:
                     if checked(_attributes(fd, None, 0, 0)):
                         continue
@@ -137,10 +157,24 @@ def compress(raw, processed):
 
 def assemble(source, entries, names, processed, output):
     copied = 0
+    aliases = hard_links(entries)
     for rel, info in entries.items():
         target = output / rel
         if stat.S_ISDIR(info.st_mode):
             target.mkdir(mode=0o700)
+            continue
+        if rel in aliases:
+            # Both names belong to the new tree. Never link to the input.
+            primary = output / aliases[rel]
+            with opened(primary.parent, directory=True) as src, opened(target.parent, directory=True) as dst:
+                first = os.stat(primary.name, dir_fd=src, follow_symlinks=False)
+                require(stat.S_ISREG(first.st_mode) and first.st_dev == info.st_dev
+                        and first.st_ino != info.st_ino and first.st_nlink < info.st_nlink,
+                        "unexpected hard link source")
+                os.link(primary.name, target.name, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False)
+                alias = os.stat(target.name, dir_fd=dst, follow_symlinks=False)
+                require(os.path.samestat(first, alias) and alias.st_nlink == first.st_nlink + 1,
+                        "destination hard link changed")
             continue
         chosen, expected = source / rel, info
         if rel in names:
@@ -176,14 +210,17 @@ def assemble(source, entries, names, processed, output):
 def verify(source, output, entries):
     result, size = inventory(output)
     require(entries.keys() == result.keys(), "different cache tree")
+    aliases = hard_links(entries)
+    require(aliases == hard_links(result), "different hard link groups")
     compressed = logical = compressed_bytes = count = 0
     for rel, before in entries.items():
         after = result[rel]
         require((before.st_mode, before.st_mtime_ns) == (after.st_mode, after.st_mtime_ns),
                 "mode or modification time changed")
-        if stat.S_ISDIR(before.st_mode):
+        if stat.S_ISDIR(before.st_mode) or rel in aliases:
             continue
-        require(before.st_size == after.st_size, "different file size")
+        require(before.st_size == after.st_size and not os.path.samestat(before, after),
+                "different file size or shared input inode")
         count += 1
         logical += before.st_size
         if after.st_flags & COMPRESSED:
@@ -200,7 +237,7 @@ def verify(source, output, entries):
         current, _ = inventory(root)
         require(current.keys() == expected.keys() and all(stamp(current[k]) == stamp(v) for k, v in expected.items()),
                 "cache changed during verification")
-    return dict(logical_bytes=logical, packed_bytes=size, files=count,
+    return dict(logical_bytes=logical, packed_bytes=size, files=count, hard_link_aliases=len(aliases),
                 compressed_files=compressed, compressed_logical_bytes=compressed_bytes)
 
 
@@ -239,8 +276,9 @@ def pack(source, dest):
             "select a separate, owner-controlled destination directory")
     # Ditto can allocate each eligible clone separately, including files which
     # remain uncompressed. Source allocation may count shared data only once.
-    temporary_bytes = sum(((s.st_size + 4095) // 4096) * 4096
-                          for s in entries.values() if stat.S_ISREG(s.st_mode) and candidate(s))
+    aliases = hard_links(entries)
+    temporary_bytes = sum(((s.st_size + 4095) // 4096) * 4096 for name, s in entries.items()
+                          if name not in aliases and stat.S_ISREG(s.st_mode) and candidate(s))
     require(shutil.disk_usage(dest.parent).free >= max(original, temporary_bytes) + (2 << 30),
             "insufficient room for temporary copy")
     with opened(dest.parent, directory=True) as parent_fd:

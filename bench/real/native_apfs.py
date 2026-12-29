@@ -114,6 +114,8 @@ def verify_copy(source, replacement):
     names = sorted(p.relative_to(source) for p in source.rglob("*"))
     require(names and names == sorted(p.relative_to(replacement) for p in replacement.rglob("*")),
             "different cache entries")
+    left_links, right_links = {}, {}
+    expected = {}
     for name in names:
         a, b = source / name, replacement / name
         x, y = a.lstat(), b.lstat()
@@ -122,14 +124,21 @@ def verify_copy(source, replacement):
                 "different cache entry attributes")
         if stat.S_ISDIR(x.st_mode):
             continue
-        require(stat.S_ISREG(x.st_mode) and x.st_size == y.st_size and x.st_nlink == y.st_nlink == 1
+        require(stat.S_ISREG(x.st_mode) and x.st_size == y.st_size and x.st_nlink == y.st_nlink
                 and x.st_ino != y.st_ino, "invalid packed file")
+        if x.st_nlink > 1:
+            expected[name] = x.st_nlink
+            left_links.setdefault(x.st_ino, []).append(name)
+            right_links.setdefault(y.st_ino, []).append(name)
         with open(a, "rb", opener=no_follow) as left, open(b, "rb", opener=no_follow) as right:
             require(os.path.samestat(x, os.fstat(left.fileno())) and os.path.samestat(y, os.fstat(right.fileno())),
                     "cache file was replaced")
             while chunk := left.read(1024**2):
                 require(right.read(len(chunk)) == chunk, "packed bytes differ")
             require(not right.read(1), "trailing packed bytes")
+    require(sorted(left_links.values()) == sorted(right_links.values()) and
+            all(len(group) == expected[name] for group in left_links.values() for name in group),
+            "incomplete or changed hard link group")
 
 
 def no_follow(path, flags):

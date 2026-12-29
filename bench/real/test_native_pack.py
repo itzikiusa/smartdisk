@@ -124,6 +124,51 @@ class NativePack(unittest.TestCase):
                 name.unlink()
         self.assertEqual(outsider.read_bytes(), b"preserve this")
 
+    def test_cargo_metadata_aliases_stay_linked_only_inside_the_new_tree(self):
+        one = self.source / "build/metadata.rmeta"
+        one.parent.mkdir()
+        os.link(self.file, one)
+        os.link(self.file, self.source / "second")
+        result = np.pack(self.source, self.dest)
+        self.assertEqual((result["files"], result["hard_link_aliases"]), (1, 2))
+        self.assertEqual(result["logical_bytes"], len(self.data))
+        self.assertEqual(result["source_bytes"], self.file.stat().st_blocks * 512)
+        outputs = [self.dest / p for p in ("build/metadata.rmeta", "lib/build.rlib", "second")]
+        self.assertEqual(len({p.stat().st_ino for p in outputs}), 1)
+        self.assertFalse(outputs[0].samefile(self.file))
+        self.assertEqual(outputs[0].stat().st_nlink, 3)
+        self.assertEqual(result["packed_bytes"], outputs[0].stat().st_blocks * 512)
+        outputs[1].write_bytes(b"modified")
+        self.assertTrue(all(p.read_bytes() == b"modified" for p in outputs))
+        self.assertEqual(one.read_bytes(), self.data)
+        self.assertEqual(self.file.stat().st_nlink, 3)
+
+    def test_group_with_one_alias_outside_stops_before_copying(self):
+        os.link(self.file, self.source / "second")
+        os.link(self.file, self.tmp / "outside")
+        with self.assertRaisesRegex(ValueError, "hard link outside"):
+            np.pack(self.source, self.dest)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual((self.tmp / "outside").read_bytes(), self.data)
+
+    def test_same_metadata_and_bytes_do_not_hide_changed_link_groups(self):
+        import native_apfs
+        from workloads import VerificationError
+        for root, groups in [(self.source, ("ab", "cd")), (self.dest, ("ac", "bd"))]:
+            if root == self.dest:
+                root.mkdir()
+                (root / "lib").mkdir()
+                (root / "lib/build.rlib").write_bytes(self.data)
+            for first, second in groups:
+                (root / first).write_bytes(b"identical")
+                os.link(root / first, root / second)
+            for entry in [*root.rglob("*"), root]:
+                os.utime(entry, ns=(123456789, 123456789))
+        with self.assertRaisesRegex(ValueError, "hard link groups"):
+            np.verify(self.source, self.dest, np.inventory(self.source)[0])
+        with self.assertRaisesRegex(VerificationError, "hard link group"):
+            native_apfs.verify_copy(self.source, self.dest)
+
     def test_cannot_stage_inside_a_case_alias_or_shared_parent(self):
         alias = self.tmp / "INPUT" / "LIB"
         if alias.is_dir():
