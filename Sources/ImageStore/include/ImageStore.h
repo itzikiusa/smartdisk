@@ -1,0 +1,39 @@
+#ifndef SMARTDISK_IMAGE_STORE_H
+#define SMARTDISK_IMAGE_STORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+// Only the owner of a locked private directory may open a writer. The volume
+// ID and codec are durable, independent of subsequent UI preference changes.
+typedef struct SDImageStore SDImageStore;
+typedef struct {
+    uint64_t capacity;
+    uint32_t block_size;
+    uint32_t policy;   // 0 raw, 1 LZ4, 2 LZFSE, 3 LZBITMAP
+    uint32_t shared;   // reuse identical blocks
+    uint32_t profile;  // 1 development, 2 builds, 3 databases
+} SDImageConfig;
+
+typedef struct {
+    uint64_t reads, writes, read_bytes, written_bytes, syncs, commits, errors;
+} SDImageCounters;
+const char *sdi_engine(void);
+const char *sdi_revision(void);
+SDImageCounters sdi_counters(SDImageStore *store);
+
+// All public calls return 0 or positive errno. Never truncate an existing store.
+int sdi_create(const char *path, SDImageConfig config, SDImageStore **out);
+int sdi_describe(const char *path, SDImageConfig *config);
+int sdi_open(const char *path, SDImageStore **out);
+int sdi_import_seed(SDImageStore *store, const char *path);
+int sdi_read(void *store, uint64_t offset, void *dst, size_t length);
+int sdi_write(void *store, uint64_t offset, const void *src, size_t length);
+int sdi_sync(void *store);
+int sdi_checkpoint(SDImageStore *store);
+int sdi_compact(SDImageStore *store);
+// Recovery only. Caller has exclusive offline access and supplies a new path.
+int sdi_export(SDImageStore *store, const char *output_path);
+int sdi_verify(SDImageStore *store);
+int sdi_close(SDImageStore *store);
+#endif
