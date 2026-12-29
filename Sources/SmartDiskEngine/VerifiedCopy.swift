@@ -53,8 +53,9 @@ public enum VerifiedCopy {
             let stage = try descriptor(openat(fd, staging, directoryFlags))
             defer { close(stage) }
             let pinned = try information(stage)
-            guard pinned.st_dev == target.st_dev, pinned.st_uid == geteuid(),
-                  pinned.st_mode & 0o777 == 0o700 else { throw Failure("The staging folder changed.") }
+            guard pinned.st_dev == target.st_dev, isPrivateDirectory(pinned) else {
+                throw Failure("The staging folder changed.")
+            }
             var buffer = [UInt8](repeating: 0, count: 256 * 1024)
             var copies: [Receipt] = []
             for file in files {
@@ -65,7 +66,7 @@ public enum VerifiedCopy {
                 let dst = try parent(stage, parts, device: target.st_dev, create: true)
                 defer { close(dst) }
                 let receipt = try transfer(file, leaf: parts.last!, src: src, dst: dst,
-                                           from: origin.st_dev, to: target.st_dev, buffer: &buffer)
+                                           from: origin, to: target.st_dev, buffer: &buffer)
                 copies.append(receipt)
                 progress(copies.count)
             }
@@ -113,8 +114,14 @@ public enum VerifiedCopy {
             try check(fsync(stage))
             try rejectOverlap(ancestor: origin, child: fd)
             try rejectOverlap(ancestor: target, child: input)
+            // The pinned descriptor still points to the old tree after a
+            // rename. Confirm that the user's source path still reaches it.
+            let named = try descriptor(Darwin.open(source.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY))
+            defer { close(named) }
+            guard same(origin, try information(named)) else { throw changed }
             try Task.checkCancellation()
-            guard same(pinned, try entry(fd, staging)) else { throw changed }
+            let finalStage = try entry(fd, staging)
+            guard same(pinned, finalStage), isPrivateDirectory(finalStage) else { throw changed }
             try check(renameatx_np(fd, staging, fd, name, UInt32(RENAME_EXCL)))
         } catch {
             let detail = error is CancellationError ? "Copy cancelled." : error.localizedDescription
@@ -156,12 +163,17 @@ public enum VerifiedCopy {
         info.st_mode & S_IFMT == type && info.st_flags & UInt32(SF_DATALESS) == 0
     }
 
+    private static func isPrivateDirectory(_ info: stat) -> Bool {
+        isLocalEntry(info, S_IFDIR) && info.st_uid == geteuid() && info.st_mode & 0o777 == 0o700
+    }
+
     private static func same(_ a: stat, _ b: stat) -> Bool {
         a.st_dev == b.st_dev && a.st_ino == b.st_ino
     }
 
     private static func unchanged(_ a: stat, _ b: stat) -> Bool {
-        same(a, b) && isLocalEntry(b, S_IFREG) && a.st_size == b.st_size && a.st_mode == b.st_mode
+        same(a, b) && isLocalEntry(b, S_IFREG) && a.st_size == b.st_size
+            && a.st_mode == b.st_mode && a.st_nlink == b.st_nlink
             && a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec
             && a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
     }
@@ -222,6 +234,11 @@ public enum VerifiedCopy {
                 try Task.checkCancellation()
                 let parts = path.isEmpty ? [] : VerifiedCopy.components(path)
                 let fd = try VerifiedCopy.parent(stage, parts + ["."], device: device)
+                var info = stat()
+                guard fstat(fd, &info) == 0, VerifiedCopy.isPrivateDirectory(info) else {
+                    close(fd)
+                    throw VerifiedCopy.changed
+                }
                 guard let dir = fdopendir(fd) else {
                     let code = errno
                     close(fd)
@@ -251,10 +268,14 @@ public enum VerifiedCopy {
     private static func parent(_ root: Int32, _ parts: [String], device: dev_t, create: Bool = false) throws -> Int32 {
         var current = try descriptor(openat(root, ".", directoryFlags))
         do {
+            if create {
+                guard isPrivateDirectory(try information(current)) else { throw changed }
+            }
             for part in parts.dropLast() {
                 if create && mkdirat(current, part, 0o700) != 0 && errno != EEXIST { try check(-1) }
                 let before = try entry(current, part)
-                guard isLocalEntry(before, S_IFDIR), before.st_dev == device else { throw changed }
+                guard isLocalEntry(before, S_IFDIR), before.st_dev == device,
+                      !create || isPrivateDirectory(before) else { throw changed }
                 let next = try descriptor(openat(current, part, directoryFlags))
                 close(current)
                 current = next
@@ -292,19 +313,24 @@ public enum VerifiedCopy {
         let error = Failure("SQLite side files need a consistent backup. Close the database and select a standalone backup instead.")
         guard !sidecars.contains(where: leaf.lowercased().hasSuffix) else { throw error }
         var info = stat()
-        for suffix in sidecars where (leaf + suffix).utf8.count <= NAME_MAX {
-            guard fstatat(directory, leaf + suffix, &info, AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT else {
+        // APFS can store Unicode components longer than NAME_MAX UTF-8 bytes.
+        // Only the filesystem can say whether this particular name fits.
+        for suffix in sidecars {
+            guard fstatat(directory, leaf + suffix, &info, AT_SYMLINK_NOFOLLOW) == -1,
+                  errno == ENOENT || errno == ENAMETOOLONG else {
                 throw error
             }
         }
     }
 
     private static func transfer(_ file: InspectedFile, leaf: String, src: Int32, dst: Int32,
-                                 from source: dev_t, to target: dev_t, buffer: inout [UInt8]) throws -> Receipt {
+                                 from source: stat, to target: dev_t, buffer: inout [UInt8]) throws -> Receipt {
         try checkSidecars(src, leaf)
         let original = try entry(src, leaf)
-        guard original.st_dev == source, isLocalEntry(original, S_IFREG),
-              original.st_size == file.logicalBytes else { throw changed }
+        guard original.st_dev == source.st_dev, isLocalEntry(original, S_IFREG),
+              original.st_size == file.logicalBytes, file.matchesSource(root: source, file: original) else {
+            throw changed
+        }
         let input = try descriptor(openat(src, leaf, readFlags))
         defer { close(input) }
         guard unchanged(original, try information(input)) else { throw changed }
@@ -321,6 +347,7 @@ public enum VerifiedCopy {
         guard unchanged(original, try information(input)), unchanged(original, try entry(src, leaf)),
               lseek(input, 0, SEEK_SET) == 0 else { throw changed }
         let mark = try quarantine(input)
+        guard isPrivateDirectory(try information(dst)) else { throw changed }
         let output = try descriptor(openat(dst, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600))
         var open = true
         defer { if open { close(output) } }

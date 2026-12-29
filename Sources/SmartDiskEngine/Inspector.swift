@@ -24,12 +24,44 @@ public struct InspectedFile: Equatable, Sendable {
     public let policy: StoragePolicy
     public let logicalBytes: Int64
     public let sha256: Data
+    private var revision: SourceRevision?
 
     public init(relativePath: String, policy: StoragePolicy, logicalBytes: Int64, sha256: Data) {
         self.relativePath = relativePath
         self.policy = policy
         self.logicalBytes = logicalBytes
         self.sha256 = sha256
+    }
+
+    fileprivate init(relativePath: String, policy: StoragePolicy, sha256: Data, root: stat, file: stat) {
+        self.init(relativePath: relativePath, policy: policy, logicalBytes: file.st_size, sha256: sha256)
+        revision = SourceRevision(root: root, file: file)
+    }
+
+    /// A caller-supplied digest can describe arbitrary content. A live preview
+    /// also binds the chosen root and file metadata, including executable bits.
+    func matchesSource(root: stat, file: stat) -> Bool {
+        revision == nil || revision == SourceRevision(root: root, file: file)
+    }
+}
+
+private struct SourceRevision: Equatable, Sendable {
+    let device: dev_t
+    let mode: mode_t
+    let links: nlink_t
+    let folder: ino_t
+    let inode: ino_t
+    let changeSeconds: time_t
+    let changeNanoseconds: Int
+
+    init(root: stat, file: stat) {
+        device = file.st_dev
+        mode = file.st_mode
+        links = file.st_nlink
+        folder = root.st_ino
+        inode = file.st_ino
+        changeSeconds = file.st_ctimespec.tv_sec
+        changeNanoseconds = file.st_ctimespec.tv_nsec
     }
 }
 
@@ -189,9 +221,10 @@ public struct Inspector: Sendable {
             guard info.st_mode & S_IFMT == S_IFREG, let policy = match(file) else { continue }
             let id = Identity(device: info.st_dev, inode: info.st_ino)
             if info.st_nlink > 1 && seen.contains(id) { report.linked += 1; continue }
-            guard !collectManifest || file.path.utf8.starts(with: prefix.utf8) else { throw InspectionError.invalidFolder }
+            guard file.path.utf8.starts(with: prefix.utf8) else { throw InspectionError.invalidFolder }
+            let relative = String(decoding: file.path.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
             do {
-                let (counts, digest) = try measure(file, info: info, policy: policy,
+                let (counts, digest) = try measure(relative, in: pin, info: info, policy: policy,
                                                    collectManifest: collectManifest, index: &index)
                 if info.st_nlink > 1 { seen.insert(id) }
                 report.extensions[policy.extensionID, default: Totals()].addFile(counts)
@@ -203,9 +236,8 @@ public struct Inspector: Sendable {
                     report.policyDetails[key] = policy
                 }
                 if let digest {
-                    let relative = String(decoding: file.path.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
-                    report.manifest.append(InspectedFile(relativePath: relative,
-                                                         policy: policy, logicalBytes: counts.logical, sha256: digest))
+                    report.manifest.append(InspectedFile(relativePath: relative, policy: policy, sha256: digest,
+                                                         root: root, file: info))
                 }
                 inspected += 1
                 if lastUpdate.duration(to: .now) >= .milliseconds(150) {
@@ -215,20 +247,31 @@ public struct Inspector: Sendable {
             } catch is CancellationError { throw CancellationError() }
             catch { report.skipped += 1 }
         }
+        // A replacement at the original URL cannot inherit a scan of the old tree.
+        var named = stat()
+        guard lstat(folder.path, &named) == 0, named.st_dev == root.st_dev, named.st_ino == root.st_ino,
+              lstat(physical, &named) == 0, named.st_dev == root.st_dev, named.st_ino == root.st_ino else {
+            throw InspectionError.changed
+        }
         report.skipped += errors
         report.indexFull = index.full
         return report
     }
 
-    private func measure(_ file: URL, info: stat, policy: StoragePolicy,
+    private func measure(_ relative: String, in root: Int32, info: stat, policy: StoragePolicy,
                          collectManifest: Bool, index: inout BlockIndex) throws -> (Totals, Data?) {
-        let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
+        let fd = openat(root, relative, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
-        func verify() throws {
+        func verify(named: Bool = false) throws {
             var current = stat()
-            guard fstat(fd, &current) == 0, current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+            let result = named ? fstatat(root, relative, &current, AT_SYMLINK_NOFOLLOW) : fstat(fd, &current)
+            guard result == 0, current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+                  current.st_mode == info.st_mode, current.st_nlink == info.st_nlink,
+                  current.st_flags & UInt32(SF_DATALESS) == 0,
+                  current.st_ctimespec.tv_sec == info.st_ctimespec.tv_sec,
+                  current.st_ctimespec.tv_nsec == info.st_ctimespec.tv_nsec,
                   current.st_size == info.st_size, current.st_mtimespec.tv_sec == info.st_mtimespec.tv_sec,
                   current.st_mtimespec.tv_nsec == info.st_mtimespec.tv_nsec else { throw InspectionError.changed }
         }
@@ -257,6 +300,7 @@ public struct Inspector: Sendable {
             result.payload += Int64(policy.codec.encode(chunk).bytes.count)
         }
         try verify()
+        if collectManifest { try verify(named: true) }
         index.record(pending, for: policy)
         return (result, digest.map { Data($0.finalize()) })
     }

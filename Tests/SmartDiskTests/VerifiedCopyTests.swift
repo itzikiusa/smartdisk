@@ -139,6 +139,44 @@ final class VerifiedCopyTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: src.appendingPathComponent("input.rs")), replacement)
     }
 
+    func testPreviewRejectsIdenticalBytesWithNewIdentityOrPermissions() throws {
+        for replace in [false, true] {
+            let (src, dst, fd) = try fixture()
+            let original = src.appendingPathComponent("input.rs")
+            XCTAssertEqual(chmod(original.path, 0o600), 0)
+            let files = try Inspector().inspect(src, enabled: ["development"], collectManifest: true).manifest
+            XCTAssertEqual(files.count, 1)
+            if replace {
+                try FileManager.default.moveItem(at: original, to: src.appendingPathComponent("saved.rs"))
+                try bytes.write(to: original)
+                XCTAssertEqual(chmod(original.path, 0o600), 0)
+            } else {
+                XCTAssertEqual(chmod(original.path, 0o700), 0)
+            }
+            XCTAssertThrowsError(try VerifiedCopy.copy(from: src, files: files, toDirectoryFD: fd, name: "out")) {
+                XCTAssertTrue($0.localizedDescription.contains("Repeat the preview"))
+            }
+            let stage = try XCTUnwrap(names(dst).first)
+            XCTAssertTrue(stage.hasPrefix(".smartdisk-copy-"))
+            XCTAssertEqual(try names(dst.appendingPathComponent(stage)), [])
+            XCTAssertEqual(try Data(contentsOf: original), bytes)
+        }
+    }
+
+    func testPreviewRejectsAnotherRootEvenForTheSameHardLinkedFile() throws {
+        let (src, dst, fd) = try fixture()
+        let other = try folder(src.deletingLastPathComponent(), "other")
+        let alias = other.appendingPathComponent("input.rs")
+        try FileManager.default.linkItem(at: src.appendingPathComponent("input.rs"), to: alias)
+        let files = try Inspector().inspect(src, enabled: ["development"], collectManifest: true).manifest
+        XCTAssertEqual(files.count, 1)
+        XCTAssertThrowsError(try VerifiedCopy.copy(from: other, files: files, toDirectoryFD: fd, name: "wrong"))
+        XCTAssertFalse(try names(dst).contains("wrong"))
+        try VerifiedCopy.copy(from: src, files: files, toDirectoryFD: fd, name: "right")
+        XCTAssertEqual(try Data(contentsOf: dst.appendingPathComponent("right/input.rs")), bytes)
+        XCTAssertEqual(try Data(contentsOf: alias), bytes)
+    }
+
     func testHardLinkCannotSplitSQLiteFromItsLog() throws {
         let (src, dst, fd) = try fixture()
         let original = src.appendingPathComponent("writer.sqlite")
@@ -153,6 +191,28 @@ final class VerifiedCopyTests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue($0.localizedDescription.contains("Hard-linked SQLite"))
         }
         XCTAssertFalse(try names(dst).contains("out"))
+    }
+
+    func testSQLiteSidecarsWithLongUnicodeNamesAreCheckedByTheFilesystem() throws {
+        let (src, dst, fd) = try fixture()
+        let name = String(repeating: "資", count: 84) + ".db"
+        let data = Data("SQLite format 3\0example".utf8)
+        let database = src.appendingPathComponent(name)
+        try data.write(to: database)
+        let files = try Inspector().inspect(src, enabled: ["databases"], collectManifest: true).manifest
+        XCTAssertEqual(files.map(\.relativePath), [name])
+        let wal = src.appendingPathComponent(name + "-wal")
+        let sidecar = open(wal.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        if sidecar < 0 && errno == ENAMETOOLONG {
+            throw XCTSkip("This filesystem cannot store a component longer than 255 UTF-8 bytes.")
+        }
+        guard sidecar >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        XCTAssertEqual(close(sidecar), 0)
+        XCTAssertThrowsError(try VerifiedCopy.copy(from: src, files: files, toDirectoryFD: fd, name: "out")) {
+            XCTAssertTrue($0.localizedDescription.contains("SQLite side files"))
+        }
+        XCTAssertFalse(try names(dst).contains("out"))
+        XCTAssertEqual(try Data(contentsOf: database), data)
     }
 
     func testLinkAndSpecialFileInputsAreRejected() throws {
@@ -207,6 +267,23 @@ final class VerifiedCopyTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: original), replacement)
     }
 
+    func testSourceDirectoryReplacementBlocksPublication() throws {
+        let (src, dst, fd) = try fixture()
+        let moved = src.deletingLastPathComponent().appendingPathComponent("moved")
+        let files = try Inspector().inspect(src, enabled: ["development"], collectManifest: true).manifest
+        let replacement = Data("late".utf8)
+        XCTAssertThrowsError(try VerifiedCopy.copy(from: src, files: files, toDirectoryFD: fd, name: "out") { _ in
+            do {
+                try FileManager.default.moveItem(at: src, to: moved)
+                try FileManager.default.createDirectory(at: src, withIntermediateDirectories: false)
+                try replacement.write(to: src.appendingPathComponent("input.rs"))
+            } catch { XCTFail(error.localizedDescription) }
+        })
+        XCTAssertFalse(try names(dst).contains("out"))
+        XCTAssertEqual(try Data(contentsOf: src.appendingPathComponent("input.rs")), replacement)
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("input.rs")), bytes)
+    }
+
     func testReopenedDestinationAndFolderContentsAreVerified() throws {
         for extra in [false, true] {
             let (src, dst, fd) = try fixture()
@@ -219,6 +296,30 @@ final class VerifiedCopyTests: XCTestCase, @unchecked Sendable {
             })
             XCTAssertFalse(try names(dst).contains("out"))
             XCTAssertEqual(try Data(contentsOf: src.appendingPathComponent("input.rs")), bytes)
+        }
+    }
+
+    func testWidenedStagingDirectoryPermissionsBlockPublication() throws {
+        for nested in [false, true] {
+            let (src, dst, fd) = try fixture()
+            let subdirectory = try folder(src, "nested")
+            let file = subdirectory.appendingPathComponent("input.rs")
+            try bytes.write(to: file)
+            let files = [record("nested/input.rs"), record()]
+            XCTAssertThrowsError(try VerifiedCopy.copy(from: src, files: files, toDirectoryFD: fd, name: "out") { _ in
+                do {
+                    let items = try FileManager.default.contentsOfDirectory(at: dst, includingPropertiesForKeys: nil)
+                    let stage = try XCTUnwrap(items.first)
+                    let directory = nested ? stage.appendingPathComponent("nested") : stage
+                    XCTAssertEqual(chmod(directory.path, 0o755), 0)
+                } catch { XCTFail(error.localizedDescription) }
+            })
+            XCTAssertFalse(try names(dst).contains("out"))
+            if !nested {
+                let stage = try XCTUnwrap(names(dst).first)
+                XCTAssertEqual(try names(dst.appendingPathComponent(stage)), ["nested"])
+            }
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
         }
     }
 

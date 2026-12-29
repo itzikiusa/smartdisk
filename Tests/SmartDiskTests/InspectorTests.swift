@@ -102,6 +102,38 @@ final class InspectorTests: XCTestCase {
         XCTAssertThrowsError(try Inspector().inspect(dir, enabled: ["development"]))
     }
 
+    func testReplacingTheChosenRootDuringInspectionInvalidatesTheScan() throws {
+        // Move the directory between enumeration and opening the file,
+        // without depending on a race with an asynchronous scan.
+        struct ReplaceRoot: StorageExtension {
+            let id = "replace"
+            let title = "Replace"
+            let detail = "Test files"
+            let symbol = "doc"
+            let codec = Codec.lz4
+            let source: URL
+            let moved: URL
+            func matches(_ path: FilePath) -> Bool {
+                guard path.name == "input.rs" else { return false }
+                do {
+                    try FileManager.default.moveItem(at: source, to: moved)
+                    try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
+                } catch { XCTFail(error.localizedDescription) }
+                return true
+            }
+        }
+        let parent = try fixture()
+        let source = parent.appendingPathComponent("source", isDirectory: true)
+        let moved = parent.appendingPathComponent("moved", isDirectory: true)
+        try put(Data([7]), "input.rs", in: source)
+        let engine = Inspector(registry: Registry([ReplaceRoot(source: source, moved: moved)]))
+        XCTAssertThrowsError(try engine.inspect(source, enabled: ["replace"], collectManifest: true)) { error in
+            XCTAssertEqual(error.localizedDescription, InspectionError.changed.localizedDescription)
+        }
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("input.rs")), Data([7]))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: source.path), [])
+    }
+
     func testCodecRoundTripsAndFallsBackToRaw() throws {
         for codec in Codec.allCases {
             for bytes in [Data(), Data([15]), Data(repeating: 88, count: Codec.blockSize)] {
