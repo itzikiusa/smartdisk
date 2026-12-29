@@ -192,6 +192,10 @@ class TrialTests(unittest.TestCase):
         stack.enter_context(patch.object(run.Tool, "invoke", autospec=True, side_effect=self.helper))
         stack.enter_context(patch.object(run.shutil, "disk_usage", return_value=SimpleNamespace(free=99 * run.GIB)))
         stack.enter_context(patch.object(run.sp, "run", side_effect=self.compile))
+        def logged(item, command, log):
+            self.compile(command, cwd=item.src, env=item.env, stdout=log)
+            return 5000
+        stack.enter_context(patch.object(run.Build, "compile_logged", logged))
         stack.enter_context(patch.object(run.sp, "check_output", side_effect=self.execute))
         stack.enter_context(patch.object(run.time, "perf_counter", side_effect=lambda: self.now))
 

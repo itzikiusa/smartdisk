@@ -96,6 +96,7 @@ class DeltaBinary(NativeBinary):
             if phase == "reopen-restore":
                 Build.check_reopen(self)
             else:
+                self.check_signature()
                 actual = sp.check_output([self.binary, "smartdisk-benchmark"], env=self.env, cwd=self.src)
                 require(actual == (tag + "\n").encode(), "incorrect post-remount revision")
                 row["tag"] = tag

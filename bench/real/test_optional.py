@@ -40,6 +40,8 @@ class SplitTests(unittest.TestCase):
         self.trial.volume = Mock()
         self.trial.snapshot = Mock()
         self.trial.wrapper = Mock()
+        self.trial.check_signature = Mock()
+        self.trial.compile_logged = Mock(return_value=5000)
         stack.enter_context(redirect_stderr(io.StringIO()))
         stack.enter_context(patch.object(optional, "check_online"))
         stack.enter_context(patch.object(optional.shutil, "disk_usage",
@@ -78,6 +80,7 @@ class SplitTests(unittest.TestCase):
         self.clock.side_effect = [1, 2, 3, 5, 6, 9]
         self.trial.check_reopen()
         self.assertEqual(self.execute.call_count, 2)
+        self.assertEqual(self.trial.check_signature.call_count, 2)
         self.assertEqual(self.trial.samples, [dict(phase="reopen-reuse", seconds=2, fresh=True,
                          verified=True, before_wrapper_verify_seconds=1, wrapper_verify_seconds=3,
                          generation=3, same_inode=False)])
@@ -116,6 +119,7 @@ class SplitTests(unittest.TestCase):
 
     def test_smoke_reuses_then_edits_and_reuses_the_remounted_cache(self):
         report = self.exercise()
+        self.assertEqual(self.trial.check_signature.call_count, 10)
         self.assertEqual(report, dict(verified=True, generations=[1, 1, 2, 2, 3, 3],
                                       post_remount_generations=[3, 4, 4], same_inode=False))
         calls = [c.args[0] for c in self.run_cargo.call_args_list]

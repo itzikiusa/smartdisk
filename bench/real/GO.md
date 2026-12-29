@@ -17,4 +17,6 @@ The harness hashes every path, mode and file in the build cache. It checks the s
 
 Each sample measures a new cache. Ratios compare the median clone-adjusted native file allocation to the median whole store at checkpoint. The comparison omits the private home, temporary compiler files and formatter executable on all sides. Go module downloads and existing personal caches are outside this workload. See the [file-type study](../density/) for samples of existing module sources and downloads.
 
+The first comparison uses the shipping Go preset. To test other policies, repeat with `--codec lzmesh --block-kib 128`, `--codec lzmesh --block-kib 128 --dedup off`, or another supported combination. Save each invocation to its own file. Three rounds balance position and six also reverse the order. Run one at a time. A new APFS control accompanies each choice. The report counts repeated blocks at the first offline verification. Differences in host allocation also reflect file layout and metadata.
+
 Only numeric data, software versions and the cache tree digest enter the evidence file. Failed test directories are left for diagnosis. Confirm that all mounts and disk images are detached before handling a failed fixture.

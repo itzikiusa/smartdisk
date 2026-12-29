@@ -286,15 +286,23 @@ def sharing(snapshot):
 
 
 class Volume:
-    def __init__(self, helper, store, profile):
+    def __init__(self, helper, store, profile, policy=None):
         self.helper, self.store, self.profile = helper, store, profile
+        self.creation = (profile, "2")
+        self.codec, self.kib, self.shared = "lzbitmap", 64, True
+        if policy is not None:
+            self.codec, self.kib, self.shared = policy
+            check(self.codec in ("lz4", "lzbitmap", "lzfse", "lzmesh", "lzraven", "raw")
+                  and self.kib in (4, 8, 16, 32, 64, 128) and type(self.shared) is bool, "invalid language policy")
+            self.creation += ("--codec", self.codec, "--block-kib", str(self.kib),
+                              "--dedup", "on" if self.shared else "off")
         self.mount = store / "Volume"
         self.config = None
         self.verifications = []
         self.command("create")
 
     def command(self, action):
-        args = (self.profile, "2") if action == "create" else ()
+        args = self.creation if action == "create" else ()
         start = perf_counter()
         online = action in ("mount", "checkpoint")
         row = self.helper.check(action, self.store, self.profile, online, *args)
@@ -302,8 +310,8 @@ class Volume:
         keys = ("id", "engine", "engine_build", "codec", "block_bytes", "shared_blocks", "capacity_bytes")
         config = {k: row[k] for k in keys}
         check(config["engine"] in ("blood", "rust") and re.fullmatch(r"[A-Za-z0-9._+-]{1,128}", config["engine_build"])
-              and config["codec"] == "lzbitmap" and config["block_bytes"] == 65536
-              and config["shared_blocks"] is True, "unexpected language profile")
+              and config["codec"] == self.codec and config["block_bytes"] == self.kib * 1024
+              and config["shared_blocks"] is self.shared, "unexpected language profile")
         check(not row["cleanup_pending"] and not row["verification_required"] and not row.get("storage_error")
               and row["physical_bytes"] > 0 and (self.config is None or self.config == config),
               "volume state or settings changed")
@@ -321,8 +329,9 @@ class Volume:
 
     @contextmanager
     def attached(self, stage):
-        mounted, mount_ms = self.command("mount")
         try:
+            # A mount can succeed before its returned configuration fails validation.
+            mounted, mount_ms = self.command("mount")
             yield
         finally:
             _, eject_ms = self.command("eject")

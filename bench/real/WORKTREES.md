@@ -26,6 +26,8 @@ Run the sides serially. Keep the revision, compiler, job count, checkout count a
 
 ## Method
 
+On Apple Silicon, the harness runs `codesign --verify --strict` before each pair of executable probes. This includes every old executable after remount and every reuse check. The check is outside the Cargo clock. A failure aborts the trial before executing that file.
+
 The harness extracts one exact commit into separate native source directories. Each has a private home, temporary folder and Cargo home. All Cargo homes use one disposable APFS clone of the registry. The serial builds use `--locked --offline` and distinct target and intermediate paths on a single test filesystem. New tags are inserted only into the disposable copies.
 
 For each checkout the harness builds and runs the tagged `ottod`, repeats the build unchanged, confirms Cargo reused every emitted artifact, then records a cumulative storage sample. All earlier outputs remain present. It hashes filenames, modes, regular file contents, symbolic link targets and hard link relationships across the output trees. The mounted trial ejects, performs offline verification and remounts. The native control repeats the readback on the same filesystem. The two manifests must match. Every existing executable must return its own tag before any further Cargo invocation. Every checkout must then pass another unchanged build. Mounted trials end with another checkpoint, eject and offline verification.

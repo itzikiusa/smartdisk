@@ -26,7 +26,7 @@ def measure(args, root, side):
     env.update(GOPATH=str(root / "home/go"), GOMODCACHE=str(root / "modules"), GOVCS="*:off")
     binary = root / "gofmt"
     helper = None if side == "native" else getattr(args, side)
-    volume = Volume(Tool(helper, root), root / "store", "go") if helper else None
+    volume = Volume(Tool(helper, root), root / "store", "go", args.policy) if helper else None
     owner = volume.mount if helper else root
     cache = owner / "go-build"
     prefix = []
@@ -112,7 +112,8 @@ def run(args):
             remove_verified_scratch(root, (info.st_dev, info.st_ino))
         trials.append(cases)
     return dict(schema=1, verified=True, os=platform.mac_ver()[0], machine=platform.machine(),
-                jobs=args.jobs, packages=list(PACKAGES), trials=trials)
+                jobs=args.jobs, packages=list(PACKAGES), trials=trials,
+                policy=dict(codec=args.codec, block_bytes=args.block_kib * 1024, shared_blocks=args.dedup == "on"))
 
 
 def main():
@@ -122,7 +123,14 @@ def main():
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--rounds", type=int, choices=(3, 6), default=3)
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
+    parser.add_argument("--codec", choices=("lz4", "lzbitmap", "lzfse", "lzmesh", "lzraven", "raw"),
+                        default="lzbitmap")
+    parser.add_argument("--block-kib", type=int, choices=(4, 8, 16, 32, 64, 128), default=64)
+    parser.add_argument("--dedup", choices=("on", "off"), default="on")
     args = parser.parse_args()
+    policy = (args.codec, args.block_kib, args.dedup == "on")
+    # The default trial must exercise the shipping preset without overrides.
+    args.policy = None if policy == ("lzbitmap", 64, True) else policy
     args.scratch = args.scratch.resolve(strict=True)
     args.rust, args.blood = args.rust.resolve(strict=True), args.blood.resolve(strict=True)
     args.go = shutil.which("go")

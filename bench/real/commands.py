@@ -109,9 +109,7 @@ class Command(PairedBuild):
         info = self.binary.lstat()
         require(self.binary.resolve(strict=True) == self.binary and self.binary.is_file()
                 and info.st_dev == expected.stat().st_dev and info.st_size > 0, "incorrect executable placement")
-        if platform.machine() == "arm64":
-            sp.run(["/usr/bin/codesign", "--verify", "--strict", self.binary], check=True,
-                   stdout=sp.DEVNULL, stderr=sp.PIPE)
+        self.check_signature()
         command = "smartdisk-benchmark" if tag else "prewarm-exec"
         output = sp.check_output([self.binary, command], cwd=self.src, env=self.env)
         require(output == ((tag + "\n").encode() if tag else b""), "wrong executable")

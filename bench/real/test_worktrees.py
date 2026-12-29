@@ -96,12 +96,14 @@ class WorktreeTests(unittest.TestCase):
             options = ["--codec", "lz4", "--block-kib", "64", "--dedup", "off"]
             self.assertEqual(wt.arguments(argv + ["--tool", str(self.args.tool)] + options).options, options)
 
-    def mock_trial(self, mounted=True, tamper=False):
+    def mock_trial(self, mounted=True, tamper=False, reject_signature=False):
         if not mounted:
             self.args.tool = None
         trial = wt.Worktrees(self.args, self.work)
         self.actions = []
         self.builds = []
+        self.signatures = []
+        self.probes = []
         self.stack.enter_context(patch.object(wt.shutil, "disk_usage", return_value=SimpleNamespace(free=500*wt.GIB)))
         self.stack.enter_context(patch.object(wt, "check_online"))
         self.stack.enter_context(patch.object(wt, "check_offline"))
@@ -110,6 +112,13 @@ class WorktreeTests(unittest.TestCase):
         self.stack.enter_context(patch.object(wt.platform, "machine", return_value="arm64"))
 
         def command(cmd, **kw):
+            if cmd[0] == "/usr/bin/codesign":
+                self.assertTrue(kw["check"])
+                self.assertEqual(cmd[1:3], ["--verify", "--strict"])
+                self.signatures.append(cmd[3])
+                if reject_signature:
+                    raise wt.sp.CalledProcessError(1, cmd)
+                return
             env = kw["env"]
             self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
             if cmd[0] == "/bin/cp":
@@ -143,6 +152,8 @@ class WorktreeTests(unittest.TestCase):
             if cmd[1] == "--version":
                 return "rustc 1.91.0 (aabbcc 2025-11-10)"
             if cmd[1] == "prewarm-exec":
+                self.probes.append(cmd[0])
+                self.assertEqual(self.probes, self.signatures)
                 return b""
             self.assertEqual(cmd[1], "smartdisk-benchmark")
             return cmd[0].read_bytes()
@@ -176,6 +187,8 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(self.actions, ["create", "mount", "checkpoint", "checkpoint", "checkpoint",
                                         "eject", "verify", "mount", "checkpoint", "eject", "verify"])
         self.assertEqual(len(self.builds), 6)
+        self.assertTrue(result["signatures_checked"])
+        self.assertEqual(len(self.signatures), 8)
         for key in ("HOME", "CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR", "TMPDIR"):
             self.assertEqual(len({env[key] for env in self.builds}), 2)
         for cmd in ("/bin/cp", "/usr/bin/git"):
@@ -212,6 +225,15 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(len(self.builds), 4)
         self.cleaner.assert_not_called()
         self.assertTrue(trial.checkouts[1].registry.is_symlink())
+
+    def test_damaged_signature_aborts_before_execution(self):
+        trial = self.mock_trial(reject_signature=True)
+        with self.assertRaises(wt.sp.CalledProcessError):
+            trial.run()
+        self.assertEqual(self.actions[-1], "eject")
+        self.assertEqual(len(self.signatures), 1)
+        self.assertFalse(self.probes)
+        self.cleaner.assert_not_called()
 
     def test_insufficient_space_aborts_before_copy_or_mount(self):
         trial = self.mock_trial()

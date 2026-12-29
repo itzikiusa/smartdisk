@@ -146,6 +146,7 @@ class Checkout(Build):
     def probe(self):
         require(self.binary.resolve(strict=True) == self.binary and self.binary.is_file()
                 and self.binary.stat().st_dev == self.root.stat().st_dev, "unexpected executable")
+        self.check_signature()
         for arg, expected in (("prewarm-exec", b""), ("smartdisk-benchmark", (self.tag + "\n").encode())):
             result = sp.check_output([self.binary, arg], env=self.env, cwd=self.src, stdin=sp.DEVNULL)
             require(result == expected, "wrong executable or checkout tag")
@@ -301,7 +302,8 @@ class Worktrees(Build):
         return dict(schema=1, layout="worktrees", revision=self.args.revision, samples=self.samples,
                     trees=self.args.trees, jobs=self.args.jobs, incremental=self.args.incremental,
                     config=self.config, verified=True, objcopy_checked=True, manifest_equal=True,
-                    shared_registry=True, system=platform.mac_ver()[0], machine=platform.machine(), rustc=version)
+                    signatures_checked=platform.machine() == "arm64", shared_registry=True,
+                    system=platform.mac_ver()[0], machine=platform.machine(), rustc=version)
 
     def cleanup(self):
         require(os.path.samestat(self.identity, self.work.lstat()), "scratch directory changed")

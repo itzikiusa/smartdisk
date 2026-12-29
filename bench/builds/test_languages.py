@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 import zlib
 
@@ -21,6 +21,27 @@ class LanguageTests(unittest.TestCase):
         self.root = Path(tree.name).resolve()
         self.device = self.root.stat().st_dev
         self.stores = {profile: self.root / profile for profile in lang.PROFILES}
+
+    def test_volume_policy_controls_creation_and_rejects_drift(self):
+        row = dict(id="go", engine="rust", engine_build="abc", codec="lzbitmap", block_bytes=65536,
+                   shared_blocks=True, capacity_bytes=2**31, cleanup_pending=False, physical_bytes=100,
+                   verification_required=False)
+        helper = Mock()
+        helper.check.return_value = row
+        target = self.root / "store"
+        lang.Volume(helper, target, "go")
+        helper.check.assert_called_once_with("create", target, "go", False, "go", "2")
+        with self.assertRaises(lang.Failure):
+            lang.Volume(helper, target, "go", ("lzmesh", 128, False))
+        row.update(codec="lzmesh", block_bytes=131072, shared_blocks=False)
+        volume = lang.Volume(helper, target, "go", ("lzmesh", 128, False))
+        helper.check.assert_called_with("create", target, "go", False, "go", "2",
+                                        "--codec", "lzmesh", "--block-kib", "128", "--dedup", "off")
+        helper.check.side_effect = [dict(row, shared_blocks=True), row]
+        with self.assertRaises(lang.Failure), volume.attached("build"):
+            self.fail("ignored the measured storage settings")
+        helper.check.assert_called_with("eject", target, "go", False)
+        self.assertEqual(volume.verifications, [])
 
     def test_dedicated_defaults_and_overrides_preserve_unselected_keys(self):
         def keys(profile, *flags):

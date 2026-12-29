@@ -20,6 +20,7 @@ def exercise(trial):
     manifest.write_text('[package]\nname="ottod"\nversion="0.0.0"\nedition="2021"\n')
 
     def check_output(expected):
+        trial.check_signature()
         output = sp.check_output([trial.binary], env=trial.env, cwd=trial.src, text=True)
         require(output == expected + "\n", "Cargo supplied the wrong executable")
 

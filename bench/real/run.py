@@ -156,6 +156,24 @@ class Build:
         """Placement-specific checks go before the first executable probe."""
         return {}
 
+    def check_signature(self):
+        """Verify the linker's signed pages outside the compiler clock, including on reopen."""
+        if platform.machine() == "arm64":
+            sp.run(["/usr/bin/codesign", "--verify", "--strict", self.binary], check=True,
+                   stdout=sp.DEVNULL, stderr=sp.PIPE)
+
+    def compile_logged(self, cmd, log):
+        """Darwin reports ru_maxrss in bytes. Reap this child, never an earlier build."""
+        # The log is a regular file, so waiting before reading it cannot
+        # deadlock on a full pipe. Preserve the status for Popen.__exit__.
+        with sp.Popen(cmd, cwd=self.src, env=self.env, stdout=log, stderr=sp.STDOUT) as proc:
+            pid, status, usage = os.wait4(proc.pid, 0)
+            proc.returncode = os.waitstatus_to_exitcode(status)
+            if proc.returncode:
+                raise sp.CalledProcessError(proc.returncode, cmd)
+            require(pid == proc.pid and usage.ru_maxrss > 0, "missing command peak RSS")
+            return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
     def build(self, name, tag=None, tests=False):
         require(shutil.disk_usage(self.work).free >= 32 * GIB, "less than 32 GiB free")
         if self.tool:
@@ -165,15 +183,12 @@ class Build:
             pos = f.tell()
             usage = resource.getrusage(resource.RUSAGE_CHILDREN)
             start = time.perf_counter()
-            sp.run([self.args.cargo, *cmd, "--locked", "--offline", "-j", str(self.args.jobs)],
-                   cwd=self.src, env=self.env, stdout=f, stderr=sp.STDOUT, check=True)
+            peak = self.compile_logged([self.args.cargo, *cmd, "--locked", "--offline", "-j", str(self.args.jobs)], f)
             seconds = time.perf_counter() - start
             done = resource.getrusage(resource.RUSAGE_CHILDREN)
         extra = self.verify_output(name)
         if not tests:
-            if platform.machine() == "arm64":
-                sp.run(["/usr/bin/codesign", "--verify", "--strict", self.binary], check=True,
-                       stdout=sp.DEVNULL, stderr=sp.PIPE)
+            self.check_signature()
             require(sp.check_output([self.binary, "prewarm-exec"], cwd=self.src, env=self.env) == b"",
                     "executable probe failed")
             if tag:
@@ -186,7 +201,7 @@ class Build:
                 result = re.search(rb"test result: ok\. (\d+) passed; 0 failed", f.read())
                 require(result and int(result[1]) > 0, "no core test successes")
                 extra["tests_passed"] = int(result[1])
-        self.record(name, seconds=seconds, user_seconds=done.ru_utime - usage.ru_utime,
+        self.record(name, seconds=seconds, peak_rss_bytes=peak, user_seconds=done.ru_utime - usage.ru_utime,
                     system_seconds=done.ru_stime - usage.ru_stime, verified=True, **extra)
 
     def workload(self):
@@ -205,6 +220,7 @@ class Build:
         self.build("core-tests", tests=True)
 
     def check_reopen(self):
+        self.check_signature()
         require(sp.check_output([self.binary, "prewarm-exec"], cwd=self.src, env=self.env) == b"",
                 "reopened executable failed")
 

@@ -1,13 +1,31 @@
 from pathlib import Path
 import json
+import os
+import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
-from run import MAIN, revision, tree
+from run import Build, MAIN, revision, tree
 from feedback import validate
 from workloads import VerificationError
 
 
 class ProjectTests(unittest.TestCase):
+    def test_wait4_collects_one_commands_rss_and_preserves_status(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as log:
+            builder = SimpleNamespace(src=Path(folder), env=dict(os.environ))
+            def run(code):
+                return Build.compile_logged(builder, [sys.executable, "-I", "-B", "-c", code], log)
+            peak = run("print(len(bytearray(8 * 1024**2)))")
+            self.assertGreater(peak, 0)
+            log.seek(0)
+            self.assertEqual(log.read(), b"8388608\n")
+            with self.assertRaises(subprocess.CalledProcessError) as raised:
+                run("raise SystemExit(41)")
+            self.assertEqual(raised.exception.returncode, 41)
+            self.assertGreater(run("pass"), 0)
+
     def test_diagnostics_must_refer_to_the_current_failed_edit(self):
         event = dict(reason="compiler-message", message=dict(level="error", message="edit-2"))
         done = dict(reason="build-finished", success=False)
