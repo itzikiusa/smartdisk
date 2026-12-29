@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Measure complete user commands on independent snapshots of a trusted Rust project."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import resource
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import time
+import traceback
+
+sys.dont_write_bytecode = True
+from paired import PairedBuild, schedule, helper_sample, check_log, CODECS, BLOCK_KIB
+from run import GIB, HERE, remove_verified_scratch, require, tree, check_online
+from feedback import validate
+
+MODES = ("volume", "units", "native-final", "compressed-final")
+HOST_LINK = ("native-final", "units")
+
+
+class Command(PairedBuild):
+    def __init__(self, args, work, mode):
+        super().__init__(args, work)
+        self.mode = mode
+        self.native = work / "native"
+        self.cache = self.root
+        self.prefix = []
+        self.launcher = []
+        if self.tool:
+            self.prefix = [args.tool, "run", self.store, "--rust-caches", "build", "--"]
+            # Measure the real command, including selection of the cache roots.
+            for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"):
+                self.env.pop(key)
+            key = hashlib.sha256(os.fsencode(self.src)).hexdigest()[:32]
+            self.cache = self.root / "cargo" / key
+            self.binary = self.cache / "target/debug/ottod"
+            if mode != "volume":
+                launcher = "cargo_units" if mode == "units" else "cargo_edits"
+                self.launcher = ["/usr/bin/python3", "-I", "-B", HERE / launcher / "run.py",
+                                 "--native", self.native, "--cargo", args.cargo, "--package", "ottod",
+                                 "--bin", "ottod", "--jobs", str(args.jobs)]
+                if mode != "units":
+                    self.launcher.extend(["--mode", mode])
+                if mode == "compressed-final":
+                    self.launcher.extend(["--patch", args.patch])
+
+    def invoke(self, action):
+        """Only preparation of arguments and interpretation of JSON are outside the clock."""
+        parts = self.launcher + [action] if self.launcher else [
+            self.args.cargo, "build", "--offline", "--locked", "--package", "ottod", "--bin", "ottod",
+            "--jobs", str(self.args.jobs), "--message-format=json"]
+        if self.tool and not self.launcher and "DYLD_FALLBACK_LIBRARY_PATH" in self.env:
+            # Hardened launchers discard DYLD variables. Restore the isolated toolchain's
+            # rust-objcopy library path for Cargo, exactly as the two opt-in launchers do.
+            parts = ["/usr/bin/env", "DYLD_FALLBACK_LIBRARY_PATH=" + self.env["DYLD_FALLBACK_LIBRARY_PATH"], *parts]
+        with self.log.open("ab") as log:
+            command = self.prefix + parts
+            first = resource.getrusage(resource.RUSAGE_CHILDREN)
+            start = time.perf_counter()
+            proc = sp.run(command, cwd=self.src, env=self.env, stdout=sp.PIPE, stderr=log)
+            end = time.perf_counter()
+            last = resource.getrusage(resource.RUSAGE_CHILDREN)
+            log.write(proc.stdout)
+        return proc, dict(seconds=end - start, user_seconds=last.ru_utime - first.ru_utime,
+                          system_seconds=last.ru_stime - first.ru_stime)
+
+    def start(self, stack):
+        self.mount(stack)
+        if not self.launcher:
+            return
+        result, clock = self.invoke("init")
+        result.check_returncode()
+        init = json.loads(result.stdout)
+        require(init["initialized"] and init["status"] == 0, "launcher initialization failed")
+        pattern = ".smartdisk-units-*" if self.mode == "units" else ".smartdisk-edits-*"
+        self.cache, = self.root.glob(pattern)
+        require(self.cache.resolve(strict=True) == self.cache and self.cache.stat().st_dev == self.root.stat().st_dev,
+                "foreign launcher cache")
+        if self.mode == "units":
+            require(init["build_dir"] == str(self.cache / "intermediates")
+                    and init["package_dir"] == str(self.native / "package"), "unexpected package location")
+            self.binary = self.native / "target/debug/ottod"
+        else:
+            target = self.native if self.mode == "native-final" else self.cache / "target"
+            self.binary = target / "debug/ottod"
+            require(init["executable"] == str(self.binary), "unexpected executable path")
+        self.record("init", **clock)
+
+    def check(self, tag):
+        expected = self.work if self.mode in HOST_LINK else self.root
+        info = self.binary.lstat()
+        require(self.binary.resolve(strict=True) == self.binary and self.binary.is_file()
+                and info.st_dev == expected.stat().st_dev and info.st_size > 0, "incorrect executable placement")
+        command = "smartdisk-benchmark" if tag else "prewarm-exec"
+        output = sp.check_output([self.binary, command], cwd=self.src, env=self.env)
+        require(output == ((tag + "\n").encode() if tag else b""), "wrong executable")
+        return info.st_size
+
+    def verify_unit(self):
+        proc, clock = self.invoke("verify")
+        proc.check_returncode()
+        receipt = json.loads(proc.stdout)
+        require(receipt["verified"] is True and receipt["status"] == 0
+                and receipt["executable"] == str(self.binary)
+                and re.fullmatch("[0-9a-f]{64}", receipt["sha256"]), "package comparison failed")
+        return clock["seconds"]
+
+    def run_command(self, phase, tag):
+        require(shutil.disk_usage(self.work).free >= 32 * GIB, "insufficient scratch space")
+        fresh = phase in ("warm", "unchanged")
+        if phase in ("edit", "restore"):
+            require(self.entry.resolve(strict=True) == self.entry and self.entry.stat().st_nlink == 1,
+                    "linked entry before edit")
+            self.entry.write_text(self.original if phase == "restore" else self.edit_source(tag))
+        if self.tool:
+            check_online(self.store)
+        offset = self.log.stat().st_size if self.log.exists() else 0
+        before = self.volume("checkpoint") if self.tool and phase == "edit" else None
+        proc, clock = self.invoke("build")
+        proc.check_returncode()
+        row = dict(clock, fresh=fresh, tag=tag, verified=True)
+        if not self.launcher:
+            validate(proc.stdout, proc.returncode, fresh)
+        else:
+            published = json.loads(proc.stdout)
+            require(published["status"] == 0 and published["executable"] == str(self.binary)
+                    and 0 < published["cargo_seconds"] <= published["launcher_seconds"] <= clock["seconds"],
+                    "invalid launcher result")
+            row["cargo_seconds"] = published["cargo_seconds"]
+            row["launcher_seconds"] = published["launcher_seconds"]
+            if self.mode == "units":
+                require(published["fresh"] is fresh and published["verified"] is False, "unexpected package reuse")
+                row["external_check_s"] = self.verify_unit()
+            else:
+                require(published["reused"] is fresh and published["verified"] is True,
+                        "unexpected wrapper verification or reuse")
+                row["included_check_s"] = published["verify_seconds"]
+        row["binary_bytes"] = self.check(tag)
+        if before:
+            row["helper"] = helper_sample(before, self.volume("checkpoint"))
+        with self.log.open("rb") as log:
+            log.seek(offset)
+            row["strip"] = check_log(log.read(), phase, self.args.keep_debug_info)
+        self.record(phase, **row)
+        return row
+
+    def inventory(self, digest=False):
+        require(self.cache.is_dir() and self.cache.resolve(strict=True) == self.cache, "unexpected cache")
+        roots = {"cache": self.cache}
+        if self.mode in HOST_LINK:
+            roots["native"] = self.native
+        if self.mode == "compressed-final":
+            require(not any(self.native.iterdir()), "native staging survived")
+        return {key: tree(path, digest, folders=(".",)) for key, path in roots.items()}
+
+    def storage(self, phase):
+        files = self.inventory()
+        state = self.volume("checkpoint") if self.tool else {}
+        cache = state["physical_bytes"] if self.tool else files["cache"]["apfs_unique_bytes"]
+        total = cache + files.get("native", {}).get("apfs_unique_bytes", 0)
+        require(min(cache, files["cache"]["files"]) > 0, "empty build output")
+        self.record(phase, inventory=files, host_bytes=total, **state)
+
+    def compare(self, before):
+        after = self.inventory(True)
+        require(before.keys() == after.keys() and all(
+            before[k][f] == after[k][f] for k in before for f in ("files", "logical_bytes", "sha256")),
+            "output changed across remount")
+        size = self.check(None)
+        if self.mode == "units":
+            self.verify_unit()
+        self.record("reread", verified=True, binary_bytes=size,
+                    inventory=after,
+                    files=sum(item["files"] for item in after.values()))
+        self.run_command("unchanged", None)
+        self.samples[-1]["reopened"] = True
+
+    def reopen(self, before):
+        if self.tool:
+            self.record("verify", **self.volume("verify"))
+            with ExitStack() as stack:
+                self.mount(stack, reopen=True)
+                self.compare(before)
+            self.record("last_verify", **self.volume("verify"))
+        else:
+            self.compare(before)
+
+
+def experiment(args, folder):
+    builders = {}
+    for i, mode in enumerate(("native", *args.mode)):
+        root = folder / f"case-{i}"
+        root.mkdir()
+        child = argparse.Namespace(**dict(vars(args), tool=None if mode == "native" else args.tool))
+        builders[mode] = Command(child, root, mode)
+        builders[mode].prepare()
+    require(len({item.original for item in builders.values()}) == 1, "inconsistent initial sources")
+    rounds = []
+    with ExitStack() as stack:
+        for item in builders.values():
+            item.start(stack)
+        for phase, tag, names in schedule(list(builders), args.edits):
+            if phase == "core-tests":
+                continue
+            rounds.append(dict(phase=phase, tag=tag, order=names))
+            for name in names:
+                print(name, phase, tag or "", file=sys.stderr, flush=True)
+                builders[name].run_command(phase, tag)
+            if phase in ("cold", "restore"):
+                for item in builders.values():
+                    item.storage("built" if phase == "cold" else "edited")
+        before = {name: item.inventory(True) for name, item in builders.items()}
+        for name, item in builders.items():
+            item.record("readback", inventory=before[name])
+    trials = {}
+    for mode, item in builders.items():
+        item.reopen(before[mode])
+        trials[mode] = dict(config=item.config, samples=item.samples)
+    return dict(verified=True, schema=1, machine=platform.machine(), system=platform.mac_ver()[0],
+                rustc=sp.check_output([args.cargo.with_name("rustc"), "--version"], text=True).strip(),
+                revision=args.revision, edits=args.edits, jobs=args.jobs, incremental=args.incremental,
+                edit_mode="varied" if args.varied_edits else "tag", keep_debug_info=args.keep_debug_info,
+                schedule=rounds, trials=trials)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("repo", "cargo", "registry", "scratch", "tool"):
+        parser.add_argument("--" + name, type=lambda p: Path(p).resolve(strict=True), required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--mode", choices=MODES, action="append", required=True)
+    parser.add_argument("--patch", type=lambda p: Path(p).resolve(strict=True))
+    parser.add_argument("--edits", type=int, choices=range(1, 21), default=6)
+    parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
+    parser.add_argument("--varied-edits", action="store_true")
+    parser.add_argument("--keep-debug-info", action="store_true")
+    parser.add_argument("--incremental", action="store_true")
+    parser.add_argument("--codec", choices=CODECS, default="lzmesh")
+    parser.add_argument("--block-kib", type=int, choices=BLOCK_KIB, default=128)
+    parser.add_argument("--dedup", choices=("on", "off"), default="on")
+    args = parser.parse_args()
+    if len(set(args.mode)) != len(args.mode) or ("compressed-final" in args.mode) != bool(args.patch):
+        parser.error("choose each mode once and supply --patch only with compressed-final")
+    if not re.fullmatch("[0-9a-f]{40}", args.revision) or sys.platform != "darwin":
+        parser.error("require a pinned commit on macOS")
+    if any(args.scratch == x or x in args.scratch.parents for x in (args.repo, args.registry)):
+        parser.error("choose scratch space outside source and registry")
+    args.options = ["--codec", args.codec, "--block-kib", str(args.block_kib), "--dedup", args.dedup]
+    os.umask(0o077)
+    root = Path(tempfile.mkdtemp(prefix="smartdisk-commands-real-", dir=args.scratch))
+    info = root.stat()
+    try:
+        data = json.dumps(experiment(args, root), allow_nan=False, sort_keys=True)
+        remove_verified_scratch(root, (info.st_dev, info.st_ino))
+        print(data)
+    except BaseException:
+        print("Failed command trial", root.name, file=sys.stderr)
+        if root.exists() and os.path.samestat(root.lstat(), info):
+            with (root / "failure.txt").open("x") as failure:
+                traceback.print_exc(file=failure)
+        raise
+
+
+if __name__ == "__main__":
+    main()

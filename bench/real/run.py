@@ -27,7 +27,7 @@ GIB = 1024 ** 3
 MAIN = "fn main() -> ExitCode {"
 
 
-def tree(root, digest=False):
+def tree(root, digest=False, folders=("target", "intermediates")):
     """Count unique inodes for size, but hash every path, type and permissions."""
     h = hashlib.sha256()
     start = time.monotonic()
@@ -35,7 +35,7 @@ def tree(root, digest=False):
     size = 0
     allocation = Allocation()
     device = root.stat().st_dev
-    for name in ("target", "intermediates"):
+    for name in folders:
         folder = root / name
         if not folder.exists():
             continue

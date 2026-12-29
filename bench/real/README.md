@@ -1,5 +1,7 @@
 # Local project check
 
+For end-to-end timings, see [whole commands](COMMANDS.md). For compiler-only comparisons, see [paired builds](PAIRED.md). For cumulative storage across checkouts, see [independent builds](WORKTREES.md).
+
 Use an existing trusted Otto checkout, an installed Rust toolchain and an offline Cargo registry containing all locked crates. The benchmark archives the specified commit into a new private directory. It builds and runs project code, including build scripts. Run only on an Apple Silicon Mac with at least 50 GiB free on a local APFS scratch drive. The registry is copied with APFS cloning. The project and registry stay at their original paths.
 
 The source tree remains on native storage. Cargo writes target and intermediate output into fresh folders on the selected filesystem. The benchmark verifies a clean executable, unchanged checks, five tagged source edits, the binary produced by each edit, a source restore and the real core test suite. An uncompressed readback on the mounted volume hashes file paths, mode bits, link targets and bytes. After eject, offline Verify and remount, it repeats the same check and starts the executable again.
@@ -15,7 +17,7 @@ python3 -B bench/real/run.py --repo "$PROJECT" --revision "$rev" \
 
 The default uses four jobs, Cargo's dev profile, a 128 GiB virtual capacity and disabled incremental compilation. Pass `--incremental` to enable it. Cargo times end when the compiler returns. The executable check, storage checkpoints, full-tree comparisons and unmounts are separate. Each helper CPU counter is cumulative for one mount. Each compiler CPU value counts child process user or system time for one command. No source contents, absolute paths or build logs are included in the report.
 
-Each inventory counts hard links once. On APFS it also reads the data allocation and clone ID with `getattrlist`. The reported `apfs_unique_bytes` subtracts only the data allocation of extra files with the same device, clone ID and sizes. It keeps unrelated forks and separately stored files with identical content. This is an estimate of file space. Partly shared extents, snapshots and filesystem metadata can change the actual free space. Compare this estimate on native APFS with the entire SmartDisk store at checkpoint.
+Each inventory counts hard links once. On APFS it also reads the data allocation and [clone ID](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/getattrlist.2) with `getattrlist`. For equal-length files sharing a device and data stream, `apfs_unique_bytes` retains the largest reported data allocation. Clones of a linked executable can have different allocations beyond logical EOF. The inventory keeps unrelated forks and separately stored files with identical content. This is an estimate of file space. Partly shared extents, snapshots and filesystem metadata can change the actual free space. Compare this estimate on native APFS with the entire SmartDisk store at checkpoint.
 
 On macOS the isolated builder supplies the chosen toolchain's own library directory when it contains `libLLVM.dylib`. A warning that `rust-objcopy` failed to strip debug information invalidates the run. The benchmark leaves the user's compiler and shell environment unchanged.
 
