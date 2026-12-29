@@ -14,7 +14,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hotlink.wrapper import SUFFIX, create_json, directory, option, regular, require
+from hotlink.wrapper import cargo_output, create_json, directory, option, regular, require
 
 MANAGED = ".smartdisk-deltalink"
 PATCH_COUNTS = ("bytes", "old_bytes", "changed_bytes", "write_calls", "block_bytes", "clone_ns",
@@ -76,7 +76,7 @@ def compile_native(command, stage):
 class Session:
     """One Cargo writer and one immutable private link to the last complete generation."""
 
-    def __init__(self, target, build, binary, *, create=False):
+    def __init__(self, target, build, binary, *, create=False, command=None):
         self.target, self.build = target, build
         self.native = Path(os.environ["SMARTDISK_DELTA_SCRATCH"])
         self.patch = patch_path(os.environ["SMARTDISK_DELTA_PATCH"])
@@ -86,7 +86,6 @@ class Session:
         self.token = target / (MANAGED + "-id")
         self.state = self.home / "generation.json"
         self.public = target / "debug" / binary
-        self.deps = build / "debug/deps"
         require(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", binary), "invalid binary name")
         require(target.parent == build.parent and target != build
                 and self.native not in target.parents and target.parent not in self.native.parents
@@ -109,7 +108,7 @@ class Session:
             self.pinned = json.load(self.lock)
             self.previous = self.read_state()
             self.state_identity = regular(self.state) if self.previous else None
-            self.deps_inode = directory(self.deps)
+            self.deps, self.suffix, self.deps_inode = cargo_output(build, command, self.previous)
             self.check_owner()
             require(not any(self.native.iterdir()), "native scratch is not empty")
         except BaseException:
@@ -165,7 +164,7 @@ class Session:
                     ctime=None if same else st.st_ctime_ns)
 
     def outputs(self, suffix, *, restore=False, verifying=False, after_cargo=False):
-        require(re.fullmatch(SUFFIX, suffix), "invalid Cargo filename hash")
+        require(suffix == self.suffix, "changed compiler output location")
         expected = self.deps / (self.binary.replace("-", "_") + suffix)
         if self.previous is None:
             require(not any(os.path.lexists(p) for p in (expected, self.public)),
@@ -248,7 +247,7 @@ class Session:
             try:
                 stats["publish_ns"] = time.monotonic_ns() - start
                 create_json(manifest, dict(generation=generation, identity=identity, dep_inode=dep_inode,
-                                           deps_inode=self.deps_inode,
+                                           deps_inode=self.deps_inode, out_dir=str(self.deps.relative_to(self.build)),
                                            suffix=suffix, delta=stats))
                 if old:
                     os.replace(manifest, self.state)
@@ -315,14 +314,10 @@ def invoke(command):
         os.execvp(command[0], command)
     require(emit == "dep-info,link" and "-o" not in command, "unsupported binary outputs")
     require(option(command, "--crate-name")[1] == name.replace("-", "_"), "unexpected crate name")
-    session = Session(Path(os.environ["CARGO_TARGET_DIR"]), Path(os.environ["CARGO_BUILD_BUILD_DIR"]), name)
+    session = Session(Path(os.environ["CARGO_TARGET_DIR"]), Path(os.environ["CARGO_BUILD_BUILD_DIR"]),
+                      name, command=command)
     with session.lock:
-        require(option(command, "--out-dir")[1] == str(session.deps), "unexpected output directory")
-        tags = [a.split("=", 1)[1] for i, a in enumerate(command)
-                if a.startswith("-Cextra-filename=") or (a.startswith("extra-filename=")
-                                                          and i and command[i-1] == "-C")]
-        require(len(tags) == 1, "expected a single filename hash")
-        return session.compile(command, index, tags[0])
+        return session.compile(command, index, session.suffix)
 
 
 def main(args):

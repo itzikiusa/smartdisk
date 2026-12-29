@@ -42,16 +42,48 @@ def create_json(path, data):
         json.dump(data, stream, sort_keys=True)
 
 
+def cargo_output(build, command, previous):
+    """Bind one observed rustc output to its private, session-owned build tree."""
+    if command is None:
+        require(previous is not None, "Cargo did not publish the selected binary")
+        relative = previous.get("out_dir", "debug/deps")
+        suffix = previous["suffix"]
+    else:
+        raw = option(command, "--out-dir")[1]
+        require(raw and raw.startswith(str(build) + "/"), "unexpected Cargo output directory")
+        relative = raw[len(str(build)) + 1:]
+        tags = [a.split("=", 1)[1] for i, a in enumerate(command)
+                if a.startswith("-Cextra-filename=") or (a.startswith("extra-filename=")
+                                                          and i and command[i-1] == "-C")]
+        require(len(tags) == (1 if relative == "debug/deps" else 0), "unexpected Cargo filename hash")
+        suffix = tags[0] if tags else ""
+    if relative == "debug/deps":
+        require(re.fullmatch(SUFFIX, suffix), "invalid Cargo filename hash")
+    else:
+        # Cargo 1.100 places the unit hash in the directory instead of the filename.
+        match = re.fullmatch(r"debug/build/([A-Za-z0-9_-]+)/[0-9a-f]{16}/out", relative)
+        require(match and not suffix and (command is None or match[1] == os.environ.get("CARGO_PKG_NAME")),
+                "unexpected Cargo unit output directory")
+    path = build / relative
+    inode = directory(path)
+    require(path.stat().st_dev == build.stat().st_dev, "foreign Cargo output device")
+    if previous:
+        require(previous.get("out_dir", "debug/deps") == relative
+                and previous.get("deps_inode", inode) == inode, "changed Cargo output directory")
+        require(previous["suffix"] == suffix, "Cargo filename hash changed within trial")
+    return path, suffix, inode
+
+
 class Session:
     """Both directories must be fresh and isolated from genuine Cargo outputs."""
 
-    def __init__(self, target, build, binary, create=False):
+    def __init__(self, target, build, binary, create=False, command=None):
         require(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", binary), "invalid binary name")
         require(target != build and target not in build.parents and build not in target.parents,
                 "target and build directories must be separate")
         require("," not in str(target), "a comma would introduce another --emit argument")
         self.name = binary
-        self.deps = build / "debug/deps"
+        self.build = build
         self.public = target / "debug" / binary
         self.home = target / MANAGED
         self.state = self.home / "generation.json"
@@ -74,14 +106,15 @@ class Session:
         regular(token)
         identity.append(json.loads(token.read_text()))
         require(json.load(self.lock) == identity, "unrecognized scratch session")
-        directory(self.deps)
         self.previous = None
         if os.path.lexists(self.state):
             regular(self.state)
             self.previous = json.loads(self.state.read_text())
+        self.deps, self.suffix, self.deps_inode = cargo_output(build, command, self.previous)
 
     def outputs(self, suffix, *, restoring=False):
-        require(re.fullmatch(SUFFIX, suffix), "missing or invalid Cargo filename hash")
+        require(suffix == self.suffix and directory(self.deps) == self.deps_inode,
+                "changed compiler output location")
         stem = self.name.replace("-", "_") + suffix
         native, expected = self.home / stem, self.deps / stem
         if os.path.lexists(self.public.parent):
@@ -123,7 +156,8 @@ class Session:
             require(list(Path(stage).iterdir()) == [staged], "unsupported extra link products")
             regular(dep_info)
             prior = self.previous["generation"] if self.previous else 0
-            metadata = dict(generation=prior + 1, suffix=suffix, identity=identity)
+            metadata = dict(generation=prior + 1, suffix=suffix, identity=identity, deps_inode=self.deps_inode,
+                            out_dir=str(self.deps.relative_to(self.build)))
             create_json(Path(stage) / "new.json", metadata)
             self.outputs(suffix)
             os.replace(staged, native)
@@ -175,12 +209,9 @@ def invoke(command):
     require(option(command, "--crate-name")[1] == binary.replace("-", "_"), "unexpected crate name")
     build = Path(os.environ["CARGO_BUILD_BUILD_DIR"])
     target = Path(os.environ["CARGO_TARGET_DIR"])
-    session = Session(target, build, binary)
-    require(option(command, "--out-dir")[1] == str(session.deps), "unexpected Cargo output directory")
-    tags = [a.split("=", 1)[1] for i, a in enumerate(command)
-            if a.startswith("-Cextra-filename=") or (a.startswith("extra-filename=") and i and command[i-1] == "-C")]
-    require(len(tags) == 1, "expected a single Cargo filename hash")
-    return session.compile(command, index, tags[0])
+    session = Session(target, build, binary, command=command)
+    with session.lock:
+        return session.compile(command, index, session.suffix)
 
 
 def main(args):

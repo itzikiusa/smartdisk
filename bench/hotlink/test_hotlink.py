@@ -53,10 +53,28 @@ class HotlinkTests(unittest.TestCase):
                           self.target, self.build, "example"], status)
 
     def compile(self, contents, result=0, status=0, suffix=HASH):
+        extra = ["-C", "extra-filename=" + suffix] if suffix is not None else []
         self.call([ROOT / "wrapper.sh", sys.executable, "-B", "-c", DRIVER, contents,
                    str(result), "--crate-name", "example", "--crate-type", "bin",
-                   "--emit=dep-info,link", "-C", "extra-filename=" + suffix,
+                   "--emit=dep-info,link", *extra,
                    "--out-dir", self.deps, "argument with spaces"], status)
+
+    def test_unit_output_directory_layout(self):
+        self.env["CARGO_PKG_NAME"] = "example-package"
+        self.deps = self.build / "debug/build/example-package" / HASH[1:] / "out"
+        self.deps.mkdir(parents=True)
+        self.hashed = self.deps / "example"
+        self.compile("extra tag", status=2)
+        self.compile("first", suffix=None)
+        shutil.copy2(self.hashed, self.binary)
+        original = json.loads(self.control("--verify"))
+        self.assertEqual((original["generation"], original["suffix"]), (1, ""))
+        self.hashed.unlink()
+        self.compile("refused", result=23, status=23, suffix=None)
+        self.assertEqual(original, json.loads(self.control("--verify")))
+        self.compile("second", suffix=None)
+        shutil.copy2(self.hashed, self.binary)
+        self.assertEqual(json.loads(self.control("--verify"))["generation"], 2)
 
     def test_relink_error_recovery_and_stale_copy(self):
         self.compile("first")

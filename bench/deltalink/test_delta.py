@@ -105,9 +105,48 @@ class DeltaTests(unittest.TestCase):
         return json.dumps(stats).encode()
 
     def invoke(self, suffix=SUFFIX, emit="dep-info,link", out=None):
+        extra = ["-C", "extra-filename=" + suffix] if suffix is not None else []
         return wrapper.main(["mock-rustc", "--crate-name", "ottod", "--crate-type", "bin",
-                             "--out-dir", str(out or self.deps), "--emit=" + emit, "-C",
-                             "extra-filename=" + suffix, "argument with spaces"])
+                             "--out-dir", str(out or self.deps), "--emit=" + emit, *extra, "argument with spaces"])
+
+    def unit(self):
+        os.environ["CARGO_PKG_NAME"] = "cli-package"
+        self.deps = self.deps.parent / "build/cli-package" / SUFFIX[1:] / "out"
+        self.deps.mkdir(parents=True)
+        self.expected = self.deps / "ottod"
+
+    def test_unit_layout_can_reuse_relink_and_reject_hash_change(self):
+        self.unit()
+        self.assertEqual(self.invoke(None), 0)
+        os.link(self.expected, self.public)
+        self.assertEqual(self.trial.verify_link(linked=True)["generation"], 1)
+        self.assertEqual(self.trial.verify_link(linked=False)["generation"], 1)
+        other = self.deps.parents[1] / "fedcba9876543210/out"
+        other.mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "changed Cargo output"):
+            self.invoke(None, out=other)
+        self.expected.unlink()
+        self.payload = b"new"
+        self.assertEqual(self.invoke(None), 0)
+        self.public.unlink()
+        os.link(self.expected, self.public)
+        self.assertEqual(self.trial.verify_link(linked=True)["generation"], 2)
+        self.assertEqual(self.public.read_bytes(), b"new")
+
+    def test_reject_mixed_or_redirected_unit_layout_before_link(self):
+        with self.assertRaises(ValueError):
+            self.invoke(None)
+        self.unit()
+        with self.assertRaises(ValueError):
+            self.invoke()
+        for bad in ("tool", "cli-package/sub", "", ".."):
+            with self.subTest(bad=bad), patch.dict(os.environ, CARGO_PKG_NAME=bad), self.assertRaises(ValueError):
+                self.invoke(None)
+        self.deps.rename(self.deps.with_name("foreign"))
+        self.deps.symlink_to(self.deps.with_name("foreign"))
+        with self.assertRaises(ValueError):
+            self.invoke(None)
+        self.compile.assert_not_called()
 
     def build(self, payload, *, copy=False):
         self.payload = payload

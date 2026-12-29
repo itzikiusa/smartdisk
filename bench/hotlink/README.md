@@ -2,7 +2,7 @@
 
 This benchmark asks how much of an edited Rust build is spent writing the final executable. It leaves dependencies, archives, incremental data and compiler metadata in the original Cargo build directory. It moves the named debug executable to a separate native target. Report storage on **both** volumes, including Cargo’s public copy when that copy has a distinct inode.
 
-Use trusted, disposable Cargo workspaces only. The protocol relies on Cargo’s current hashed paths and rustc’s per-output `--emit` syntax. It accepts one binary, one debug profile and one filename hash throughout a trial. Changed layouts, syntax, extra link products and filenames containing commas are unsupported. This is separate from the default build path.
+Use trusted, disposable Cargo workspaces only. The protocol relies on Cargo’s internal paths and rustc’s per-output `--emit` syntax. It accepts one binary, one debug profile and a stable filename hash (Cargo 1.99.1) or package and unit directory (Cargo 1.100.0) throughout a trial. Changed layouts, syntax, extra link products and filenames containing commas are unsupported. This is separate from the default build path.
 
 1. Use absolute canonical paths for a new native target and a separate new intermediate directory. Create their parents first. Both terminal directories must be empty or absent.
 2. Run `python3 -B bench/hotlink/wrapper.py --init "$target" "$build" "$binary"` once. The tool records a private session marker in both trees.

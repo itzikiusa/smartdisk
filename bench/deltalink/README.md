@@ -2,7 +2,7 @@
 
 This experiment keeps Cargo's target, intermediate files and finished executable on the measured APFS volume. The linker and any strip pass write to temporary native storage. A [patch helper](../relink/patch.c) copies the first executable, then clones the last complete generation and writes just the changed ranges. It compares every staged byte with the new executable and syncs the result before publication.
 
-Use only an isolated, trusted checkout and the disposable scratch directories created by the [project runner](../real/README.md). Nothing installs a wrapper into an existing Cargo home. The ordinary dev profile and incremental settings come from that runner. The wrapper expects a single debug binary named `ottod`, the current `--emit=dep-info,link` syntax, a stable filename hash and an intermediate `debug/deps` directory. Unsupported layouts, extra products and symlinks fail the trial.
+Use only an isolated, trusted checkout and the disposable scratch directories created by the [project runner](../real/README.md) or [developer launcher](../cargo_edits/). Nothing installs a wrapper into an existing Cargo home. The runner uses the `ottod` debug binary and the current `--emit=dep-info,link` syntax. Both wrappers pin the compiler output directory and accept the layouts observed with Cargo 1.99.1 (`debug/deps` with a filename hash) and 1.100.0 (`debug/build/<package>/<unit hash>/out`). Unsupported layouts, extra products and symlinks fail the trial.
 
 ## Running the experiment
 
