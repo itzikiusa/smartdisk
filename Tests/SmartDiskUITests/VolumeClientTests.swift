@@ -1,4 +1,6 @@
 import Foundation
+import SmartDiskEngine
+import SmartDiskKit
 import XCTest
 @testable import SmartDisk
 
@@ -17,8 +19,16 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         mounted=false
         extra=""
         case "$1" in
-            create) [ "$#" -eq 4 ] && [ "$3" = "builds" ] && [ "$4" = 32 ] || exit 4
-                    mkdir "$2" ;;
+            create) [ "$3" = "builds" ] && [ "$4" = 32 ] || exit 4
+                    if [ "$#" -eq 8 ]; then
+                        [ "$5" = "--codec" ] && { [ "$6" = "lz4" ] || [ "$6" = "raw" ]; } &&
+                        [ "$7" = "--block-kib" ] && [ "$8" = "32" ] || exit 4
+                        mkdir "$2"
+                        touch "$2/custom"
+                    else
+                        [ "$#" -eq 4 ] || exit 4
+                        mkdir "$2"
+                    fi ;;
             status) [ "$#" -eq 2 ] || exit 3
                     if [ -e "$2/verbose" ]; then
                         printf 'A diagnostic ' >&2
@@ -78,6 +88,7 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(mounted.usedBytes, 196608)
         XCTAssertEqual(mounted.blockBytes, 32768)
         XCTAssertEqual(mounted.codec, "lz4")
+        XCTAssertEqual(mounted.codecTitle, Codec.lz4.title)
         XCTAssertEqual(mounted.sharedBlocks, true)
         XCTAssertTrue(mounted.accessible)
         XCTAssertEqual(mounted.engineLabel(bundleID: "com.itzikiusa.smartdisk.rust"), "Managed by SmartDisk Rust")
@@ -89,6 +100,109 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
             XCTFail("A failed eject must surface the error")
         } catch {
             XCTAssertEqual(error.localizedDescription, "Volume in use")
+        }
+    }
+
+    func testCreateArgumentsAllowIndependentOverrides() {
+        let path = "/tmp/Alice’s local builds"
+        let defaults = ["create", path, "builds", "128"]
+        XCTAssertEqual(VolumeAction.create(extensionID: "builds", gib: 128).arguments(path: path), defaults)
+        XCTAssertEqual(VolumeAction.checkpoint.arguments(path: path), ["checkpoint", path])
+        for codec in Codec.available {
+            let action = VolumeAction.create(extensionID: "builds", gib: 128, codec: codec)
+            XCTAssertEqual(action.arguments(path: path), defaults + ["--codec", codec.name])
+        }
+        XCTAssertEqual(VolumeCreation.blockSizesKiB, [4, 8, 16, 32, 64, 128])
+        for size in VolumeCreation.blockSizesKiB {
+            let action = VolumeAction.create(extensionID: "builds", gib: 128, blockKiB: size)
+            XCTAssertEqual(action.arguments(path: path), defaults + ["--block-kib", String(size)])
+        }
+        let raw = VolumeAction.create(extensionID: "builds", gib: 128, codec: .raw, blockKiB: 4)
+        XCTAssertEqual(raw.arguments(path: path), defaults + ["--codec", "raw", "--block-kib", "4"])
+    }
+
+    func testAutomaticSettingsFollowExtensionWhileExplicitChoicesStayFixed() {
+        var setup = VolumeCreation(preference: "builds,databases")
+        XCTAssertNil(setup.blockKiB)
+        XCTAssertNil(setup.codec)
+        XCTAssertTrue(setup.supported)
+        XCTAssertEqual(setup.effectiveCodec, setup.choice?.codec)
+        XCTAssertEqual(setup.effectiveBlockKiB, setup.choice.map { $0.blockBytes / 1024 })
+        setup.codec = .raw
+        setup.extensionID = "databases"
+        XCTAssertEqual(setup.effectiveCodec, .raw)
+        XCTAssertEqual(setup.effectiveBlockKiB, setup.choice.map { $0.blockBytes / 1024 })
+        setup.blockKiB = 128
+        setup.codec = nil
+        setup.extensionID = "development"
+        XCTAssertEqual(setup.effectiveCodec, setup.choice?.codec)
+        XCTAssertEqual(setup.effectiveBlockKiB, 128)
+        for codec in Codec.allCases {
+            setup.codec = codec
+            XCTAssertEqual(setup.supported, codec.isAvailable)
+        }
+        setup.codec = nil
+        setup.blockKiB = 12
+        XCTAssertFalse(setup.supported)
+    }
+
+    func testRulePresetsSeedExactSettingsAndRejectFractionalKiB() {
+        let preset = StoragePolicy(extensionID: "databases", codec: .lzfse, blockBytes: 16 * 1024)
+        let setup = VolumeCreation(preference: "builds", preset: preset)
+        XCTAssertEqual(setup.extensionID, "databases")
+        XCTAssertEqual(setup.codec, .lzfse)
+        XCTAssertEqual(setup.blockKiB, 16)
+        XCTAssertTrue(setup.supported)
+        let invalid = StoragePolicy(extensionID: "builds", codec: .raw, blockBytes: 4097)
+        XCTAssertFalse(VolumeCreation(preference: "builds", preset: invalid).supported)
+    }
+
+    @MainActor
+    func testCustomCodecAndBlockSizeReachHelperAndMountedStatus() async throws {
+        let (client, store) = try fixture()
+        let domain = "SmartDiskTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let library = VolumeLibrary(client: client, defaults: defaults)
+        library.create(in: store.deletingLastPathComponent(), name: store.lastPathComponent,
+                       extensionID: "builds", gib: 32, codec: .lz4, blockKiB: 32)
+        await library.inFlight?.value
+        XCTAssertNil(library.failure)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.appendingPathComponent("custom").path))
+        XCTAssertEqual(library.status?.codec, "lz4")
+        XCTAssertEqual(library.status?.blockBytes, 32_768)
+        XCTAssertEqual(library.status?.mounted, true)
+    }
+
+    @MainActor
+    func testMismatchedCreationResponseLeavesSavedVolumeEjected() async throws {
+        let (client, store) = try fixture()
+        let domain = "SmartDiskTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let library = VolumeLibrary(client: client, defaults: defaults)
+        // The test helper always returns lz4, ignoring this request for raw blocks.
+        library.create(in: store.deletingLastPathComponent(), name: store.lastPathComponent,
+                       extensionID: "builds", gib: 32, codec: .raw, blockKiB: 32)
+        await library.inFlight?.value
+        XCTAssertEqual(library.locations, [store.path])
+        XCTAssertEqual(library.status?.mounted, false)
+        XCTAssertTrue(library.failure?.contains("settings differ") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.appendingPathComponent("mounted").path))
+    }
+
+    func testUnsupportedCreateSettingsLeaveDestinationUntouched() async throws {
+        let (client, store) = try fixture()
+        var actions = [VolumeAction.create(extensionID: "builds", gib: 32, blockKiB: 3)]
+        for codec in Codec.allCases where !codec.isAvailable {
+            actions.append(.create(extensionID: "builds", gib: 32, codec: codec))
+        }
+        for action in actions {
+            do {
+                _ = try await client.run(action, in: store)
+                XCTFail("Unsupported settings must fail before creating the volume")
+            } catch is VolumeError {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.path))
         }
     }
 

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SmartDiskKit
 
 struct VolumeStatus: Decodable, Sendable {
     let engine: String?
@@ -14,6 +15,7 @@ struct VolumeStatus: Decodable, Sendable {
     let blockBytes: Int64?
     let codec: String?
     let sharedBlocks: Bool?
+    let sharing: BlockSharing?
     let cleanupPending: Bool?
     let verificationRequired: Bool?
     let recoveryNotice: String?
@@ -23,6 +25,10 @@ struct VolumeStatus: Decodable, Sendable {
     var accessible: Bool { mounted && cleanupPending != true && storageError == nil }
     var canExport: Bool { !needsEject && storageError == nil }
     var canMount: Bool { canExport && verificationRequired != true }
+    var codecTitle: String? {
+        guard let codec else { return nil }
+        return Codec.allCases.first { $0.name == codec }?.title ?? codec.uppercased()
+    }
 
     func engineLabel(bundleID: String?) -> String? {
         guard let engine, !engine.isEmpty else { return nil }
@@ -42,6 +48,7 @@ struct VolumeStatus: Decodable, Sendable {
         case blockBytes = "block_bytes"
         case codec
         case sharedBlocks = "shared_blocks"
+        case sharing
         case cleanupPending = "cleanup_pending"
         case verificationRequired = "verification_required"
         case recoveryNotice = "recovery_notice"
@@ -50,8 +57,9 @@ struct VolumeStatus: Decodable, Sendable {
 }
 
 enum VolumeAction: Sendable {
-    case create(extensionID: String, gib: Int)
+    case create(extensionID: String, gib: Int, codec: Codec? = nil, blockKiB: Int? = nil)
     case status
+    case checkpoint
     case mount
     case eject
     case verify
@@ -59,12 +67,17 @@ enum VolumeAction: Sendable {
 
     func arguments(path: String) -> [String] {
         switch self {
-        case let .create(id, size): ["create", path, id, String(size)]
-        case .status: ["status", path]
-        case .mount: ["mount", path]
-        case .eject: ["eject", path]
-        case .verify: ["verify", path]
-        case let .export(destination): ["export", path, destination.path]
+        case let .create(id, size, codec, blockKiB):
+            var args = ["create", path, id, String(size)]
+            if let codec { args += ["--codec", codec.name] }
+            if let blockKiB { args += ["--block-kib", String(blockKiB)] }
+            return args
+        case .status: return ["status", path]
+        case .checkpoint: return ["checkpoint", path]
+        case .mount: return ["mount", path]
+        case .eject: return ["eject", path]
+        case .verify: return ["verify", path]
+        case let .export(destination): return ["export", path, destination.path]
         }
     }
 }
@@ -100,7 +113,13 @@ struct VolumeClient: Sendable {
         guard store.isFileURL, store.path != "/" else {
             throw VolumeError(message: "Choose a local SmartDisk folder.")
         }
-        if case .create = action {
+        if case let .create(_, _, codec, blockKiB) = action {
+            if let codec, !codec.isAvailable {
+                throw VolumeError(message: "\(codec.title) is unavailable on this Mac. Choose another codec.")
+            }
+            if let blockKiB, !VolumeCreation.blockSizesKiB.contains(blockKiB) {
+                throw VolumeError(message: "Choose a supported block size.")
+            }
             let parent = store.deletingLastPathComponent()
             // Never recreate a user-selected path if the disk has since been disconnected.
             if parent.standardizedFileURL.path == VolumeLocation.home.standardizedFileURL.path {

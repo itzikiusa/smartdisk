@@ -25,11 +25,15 @@ let package = Package(
         .executableTarget(name: "VolumeCLI", dependencies: [
             "ImageStore", "VolumeSupport", "LocalTransport", "SmartDiskEngine", "SmartDiskKit"
         ]),
-        .testTarget(name: "SmartDiskUITests", dependencies: ["SmartDisk"]),
+        .testTarget(name: "SmartDiskUITests", dependencies: ["SmartDisk", "SmartDiskKit", "SmartDiskEngine"]),
         .target(name: "Development", dependencies: ["SmartDiskKit"]),
         .target(name: "Builds", dependencies: ["SmartDiskKit"]),
+        .target(name: "GoCaches", dependencies: ["SmartDiskKit", "Builds"]),
+        .target(name: "RustCaches", dependencies: ["SmartDiskKit", "Builds"]),
         .target(name: "Databases", dependencies: ["SmartDiskKit"]),
-        .target(name: "SmartDiskEngine", dependencies: ["SmartDiskKit", "Development", "Builds", "Databases"]),
+        .target(name: "SmartDiskEngine", dependencies: [
+            "SmartDiskKit", "Development", "Builds", "GoCaches", "RustCaches", "Databases"
+        ]),
         .executableTarget(name: "SmartDisk", dependencies: ["SmartDiskEngine", "SmartDiskKit"]),
         .executableTarget(name: "Inspect", dependencies: ["SmartDiskEngine", "SmartDiskKit"]),
         .testTarget(name: "SmartDiskTests", dependencies: ["SmartDiskKit", "SmartDiskEngine", "ImageStore"])

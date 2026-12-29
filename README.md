@@ -16,11 +16,13 @@ open .build/SmartDisk-Rust.app
 
 To build only one variant, pass `rust` or `blood` in place of `both`. Development builds use ad hoc signatures. They have no installer, kernel extension, login item or privileged helper.
 
-1. Select **Storage preview**, enable the extensions you want and choose a folder. **Estimate savings** reads the files and discards the compressed samples. You can cancel the scan.
-2. Select **New volume**, choose an extension, enable it, choose the size, name and location, then select **Create and mount**. For a 70 GB build start with 128 GiB or more of virtual capacity. Leave room for concurrent builds, replacements and worktrees.
-3. Use **Show in Finder** or copy a build command. Files created under the mounted folder use the chosen policy, including unrecognized file types. No preexisting cache is migrated or removed.
-4. Use **Refresh** for the actual backing allocation and remaining host space. Close active jobs and **Eject** before copying or moving the backing folder. The app can quit while the helper keeps serving the volume.
-5. When ejected, **Verify** reads and checks the stored blocks. **Export recovery image** writes a new, plain APFS disk image after verification. This optional export needs extra space. Ordinary reads and writes never export the volume.
+1. Open **Storage rules** to choose general file types and folder overrides. An example can leave photos and movies on native storage. The longest matching suffix wins within the deepest matching folder. [See the rules, file format and build examples](docs/RULES.md).
+2. Select **Storage preview**, enable the extensions you want and choose a folder. **Estimate savings** reads the files and discards compressed samples. A list of matching paths and content hashes stays in memory for review. **Compare codecs** tests the same sample with every available codec. Change the block size to compare savings and processing speed on your Mac. Cancel any scan without changing the source.
+3. Select **New volume** from a match or the sidebar. Enable the extension and choose the codec, block size, capacity, name and location. Choose **Create and mount**. For a 70 GB build start with 128 GiB or more of virtual capacity. Leave room for concurrent builds, replacements and worktrees.
+4. Use **Show in Finder** or copy a build command. Choose **Build only**, **Downloads only** or **Both**. The optional **Choose a mounted build volume using storage rules** switch chooses a cache at launch from your project path and a representative file suffix. Everything written on a volume uses that volume’s settings. No existing cache is migrated or removed.
+5. For static files, return to **Storage preview** and choose **Review files**. Check the subset to copy to a matching volume. Copies keep the originals and use additional disk space. File contents are verified. [Read the copy limitations](docs/RULES.md#set-rules-in-the-app) for metadata, links, databases and interrupted copies.
+6. Use **Refresh** for the actual backing allocation and remaining host space. Close active jobs and **Eject** before copying or moving the backing folder. The app can quit while the helper keeps serving the volume.
+7. When ejected, **Verify** reads and checks the stored blocks. **Export recovery image** writes a new, plain APFS disk image after verification. This optional export needs extra space. Ordinary reads and writes never export the volume.
 
 ### Apple signing
 
@@ -34,11 +36,29 @@ The script signs both helpers first, then the enclosing app, with stable identif
 | --- | --- | --- | --- | --- |
 | Development files | `development` | Source, settings, docs | 16 KiB LZBITMAP | Off |
 | Dependencies and duplicated builds | `builds` | Cargo targets, Go caches, node_modules, compiled artifacts | 64 KiB LZBITMAP | Exact encoded blocks in one volume |
+| Go caches | `go` | Shared Go module downloads and compiled packages | 64 KiB LZBITMAP | Within one volume |
+| Rust caches | `rust` | Separate build directories per checkout, optional shared Cargo home | 64 KiB LZBITMAP | Within one volume |
 | Databases and logs | `databases` | SQLite, dumps, logs, JSONL | 8 KiB LZ4 | Off |
 
-All extensions start disabled. One volume uses one extension, set at creation. Disabling an extension excludes its files from previews and prevents the app from creating or remounting its volumes. You can still eject, verify and export existing volumes. The CLI explicitly selects a profile. It does not read app preferences.
+All extensions start disabled. One volume uses one extension, set at creation. Disabling an extension excludes its files from previews and prevents the app from creating or remounting its volumes. You can still eject, verify and export existing volumes. Only the CLI’s explicit `run-build --saved` option reads the matching app’s settings.
 
-The preview classifies each path once, in the order databases, builds, development. A disabled owner excludes its files, even if another rule matches. Unrecognized files, Git metadata, other filesystems, symlinks and dataless files are skipped. Hard links count once. The estimator treats files as independent byte streams and tracks up to two million unique build block hashes. Placement, allocation units, metadata, clones, deletion history and database side files affect real disk use. The estimate cannot predict all of them.
+**Deduplication runs automatically** on the Go, Rust and general builds volumes. Use a single volume across projects to reuse matching blocks. Choose **Verify** after ejecting to see the number of reused blocks and the encoded payload bytes saved. [See the cache options and actual paths](docs/CACHES.md) before changing Cargo home.
+
+The preview checks folder overrides, then general rules, then built-in extensions in the order databases, enabled language caches, general builds, development. Disabled Go or Rust extensions leave their previous generic builds classification in place. A disabled owner in an explicit rule excludes the file. A wildcard can classify an otherwise unrecognized file. Git metadata, SmartDisk backing folders, other filesystems, symlinks and dataless files are skipped. Hard links count once. The estimator treats files as independent byte streams and tracks up to two million unique build block hashes across policies. Placement, allocation units, metadata, clones, deletion history and database side files affect real disk use.
+
+### Choose the storage settings
+
+| Choice | Good starting point | Tradeoff |
+| --- | --- | --- |
+| Leave on native disk | Photos, videos, packed games or latency-sensitive writes | Excludes matches from preview and copy. A build rule that excludes its artifact stops the launcher. |
+| Raw | Control for measuring volume overhead | No codec. Metadata still costs space. Holes and build sharing still work. |
+| LZ4 | Frequently edited files | Fast compression. Usually needs more storage. |
+| LZBitmap | General build caches | The default for builds. Check edit times when linking large binaries. |
+| LZFSE | Less active files on earlier Macs | More time spent encoding. |
+| LZMesh | Large build outputs on macOS 27 or later | Every Mac opening the volume needs macOS 27 or later. |
+| LZRaven | Rarely changed, compressible data on macOS 27 or later | Slow writes. Requires macOS 27 or later even for recovery. |
+
+Smaller blocks limit work when a write changes a few bytes. Larger blocks give a codec more context and can reduce bookkeeping. Exact repeated blocks can share storage inside a builds volume. Sharing depends on how APFS places the files. A rule change affects subsequent previews and build selection. Existing geometry stays fixed.
 
 ### Command line
 
@@ -60,7 +80,14 @@ From the root of a Rust project or Go module, run the relevant command.
 "$tool" run "$store" -- go build ./...
 ```
 
-`run` preserves the working directory, arguments and exit status. It sets `SMARTDISK_VOLUME` for every profile. On a builds volume it also sets `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` using separate subdirectories per working directory, and `GOCACHE` shared within that volume. The source checkout, downloaded dependencies, Go executable and any paths overridden by tools may remain on the host. Run Cargo consistently from the same directory. The volume stays pinned for the command's lifetime if it keeps inherited descriptors open.
+For rule-based selection, use one of these from the same project root. The example path chooses the volume. The helper never creates it.
+
+```sh
+"$tool" run-build --saved target/example.rlib --rust-caches build -- cargo build
+"$tool" run-build --saved go-build/example.a --go-caches both -- go build ./...
+```
+
+`run` preserves the working directory, arguments and exit status. It sets `SMARTDISK_VOLUME` for every profile. On a general builds volume it also sets `CARGO_TARGET_DIR` and `CARGO_BUILD_BUILD_DIR` using separate subdirectories per working directory, and `GOCACHE` shared within that volume. On a Go volume it sets `GOCACHE` and `GOMODCACHE`. On a Rust volume it sets the two Cargo output directories. [Select the cache scope](docs/CACHES.md) to override these defaults. Source checkouts, downloaded dependencies, the Go executable and any paths overridden by tools may remain on the host. Run Cargo consistently from the same directory. The volume stays pinned for the command's lifetime if it keeps inherited descriptors open.
 
 ```sh
 "$tool" status "$store"
@@ -72,7 +99,7 @@ From the root of a Rust project or Go module, run the relevant command.
 "$tool" export "$store" "$HOME/SmartDisk Recovery.raw"
 ```
 
-A checkpoint asks APFS to flush the volume, then commits and checkpoints the backing database. Use this before measuring physical allocation. To compare settings on fresh volumes, append `--codec lz4|lzbitmap|lzfse|raw` or `--block-kib 4|8|16|32|64|128` to the create command with one value for each option. Capacity ranges from 1 to 4096 GiB in the CLI.
+A checkpoint asks APFS to flush the volume, then commits and checkpoints the backing database. Use this before measuring physical allocation. To compare settings on fresh volumes, append `--codec lz4|lzbitmap|lzfse|lzmesh|lzraven|raw` or `--block-kib 4|8|16|32|64|128` to the create command with one value for each option. Capacity ranges from 1 to 4096 GiB in the CLI.
 
 ## How it works
 

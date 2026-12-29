@@ -3,11 +3,32 @@ import SmartDiskEngine
 import SmartDiskKit
 import SwiftUI
 
+/// Keep a preview while the user creates a volume. Never persist file paths
+/// or hashes. Any change to extension settings or rules invalidates it.
+@Observable
+@MainActor
+final class PreviewSession {
+    var folder: URL?
+    var report: Report?
+    private(set) var revision = UUID()
+
+    func clear() {
+        report = nil
+        revision = UUID()
+    }
+}
+
 @MainActor
 struct InspectorView: View {
     @Binding var preference: String
-    @State private var folder: URL?
-    @State private var report: Report?
+    let session: PreviewSession
+    let rules: StorageRules
+    let locations: [String]
+    let createVolume: (StoragePolicy) -> Void
+    private var folder: URL? { session.folder }
+    private var report: Report? { session.report }
+    @State private var review: CopyGroup?
+    @State private var comparison: CopyGroup?
     @State private var failure: String?
     @State private var scan: Task<Report, Error>?
     @State private var count = 0
@@ -32,7 +53,9 @@ struct InspectorView: View {
                     .font(.system(size: 30)).foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Storage preview").font(.title2.bold())
-                    Text("Measure compression locally without changing your files.").foregroundStyle(.secondary)
+                    Text(rules.rules.isEmpty ? "Measure compression locally without changing your files." :
+                        "Using \(rules.rules.count) custom rules. You can review matches before copying.")
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
             }
@@ -64,6 +87,9 @@ struct InspectorView: View {
 
             if let report {
                 summary(report)
+                if !report.manifest.isEmpty {
+                    plan(report)
+                }
             } else if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             } else {
@@ -88,6 +114,8 @@ struct InspectorView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $review) { CopyPlanView(group: $0, locations: locations) }
+        .sheet(item: $comparison) { CompareCodecsView(group: $0, createVolume: createVolume) }
         .onDisappear { scan?.cancel() }
     }
 
@@ -129,6 +157,8 @@ struct InspectorView: View {
             if total > 0 {
                 Text("\(bytes(total - packed)) smaller · \(bytes(total)) → \(bytes(packed))").font(.headline)
                 ProgressView(value: Double(packed), total: Double(total)).accessibilityLabel("Estimated size")
+            } else if !report.manifest.isEmpty {
+                Text("\(report.manifest.count) matching files are empty.").font(.headline)
             } else {
                 Text("No matching data found. Try another folder or enable more extensions.").font(.headline)
             }
@@ -141,25 +171,63 @@ struct InspectorView: View {
         }
     }
 
+    private func plan(_ report: Report) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Matches by volume settings").font(.headline)
+            ForEach(report.policies.keys.sorted(), id: \.self) { key in
+                if let policy = report.policyDetails[key], let totals = report.policies[key] {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(policy.extensionID.capitalized) · \(policy.codec.title) · \(policy.blockBytes / 1024) KiB")
+                            Text("\(totals.files) files · \(bytes(totals.logical)) → \(bytes(totals.payload))")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if let folder {
+                            Button("Compare codecs…") {
+                                comparison = group(report, folder: folder, policy: policy)
+                            }.disabled(totals.logical == 0)
+                            if #available(macOS 26, *) {
+                                Button("New volume…") { createVolume(policy) }
+                                Button("Review files…") {
+                                    review = group(report, folder: folder, policy: policy)
+                                }
+                            }
+                        }
+                    }
+                    .padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+            if #available(macOS 26, *) {
+                Text("Create or mount a matching volume, then review which files to copy. Existing files stay in place. New files written on a volume always use that volume’s settings.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func group(_ report: Report, folder: URL, policy: StoragePolicy) -> CopyGroup {
+        CopyGroup(source: folder, policy: policy, files: report.manifest.filter { $0.policy == policy })
+    }
+
     private func pickFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         if panel.runModal() == .OK {
-            folder = panel.url
+            session.folder = panel.url
             resetResults()
         }
     }
 
-    private func resetResults() { report = nil; failure = nil; count = 0 }
+    private func resetResults() { session.clear(); failure = nil; count = 0 }
 
     private func start() {
         guard let folder, scan == nil, !enabled.isEmpty else { return }
         resetResults()
-        let selected = enabled
+        let selected = enabled, rules = rules, revision = session.revision
         let progress: @MainActor @Sendable (Int) -> Void = { count = $0 }
         let worker = Task.detached(priority: .utility) {
-            try Inspector().inspect(folder, enabled: selected) { value in
+            try Inspector(rules: rules).inspect(folder, enabled: selected, collectManifest: true) { value in
                 Task { @MainActor in progress(value) }
             }
         }
@@ -168,9 +236,9 @@ struct InspectorView: View {
             defer { scan = nil; stopping = false }
             do {
                 let result = try await worker.value
-                if !worker.isCancelled { report = result }
+                if !worker.isCancelled && session.revision == revision { session.report = result }
             } catch is CancellationError {
-                resetResults()
+                if session.revision == revision { resetResults() }
             } catch {
                 failure = error.localizedDescription
             }

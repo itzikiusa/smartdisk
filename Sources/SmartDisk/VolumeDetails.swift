@@ -7,20 +7,9 @@ struct VolumeDetails: View {
     let library: VolumeLibrary
     let path: String
     @Binding var preference: String
-    @State private var tool = BuildTool.cargo
+    @State private var cachePlan: LanguageCachePlan?
+    @State private var useRules = false
     @State private var choosingExport = false
-
-    private enum BuildTool: String, CaseIterable {
-        case cargo = "Cargo", go = "Go"
-
-        var command: String { self == .cargo ? "cargo build" : "go build ./..." }
-        var hint: String {
-            switch self {
-            case .cargo: "Run in a project’s root folder. Each checkout gets its own Cargo build folders."
-            case .go: "Run in a Go module. This command uses a shared Go build cache on the volume."
-            }
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -77,7 +66,7 @@ struct VolumeDetails: View {
                     .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                 }
-                DiskUsage(state: state)
+                DiskUsage(state: state, verification: library.verification)
                 if state.cleanupPending == true && state.storageError == nil {
                     Label("SmartDisk is still connected to the storage folder. Close any files in use and retry ejecting before moving it.",
                           systemImage: "exclamationmark.triangle")
@@ -174,22 +163,8 @@ struct VolumeDetails: View {
     @ViewBuilder
     private func volumeGuidance(_ state: VolumeStatus) -> some View {
         switch state.id {
-        case "builds":
-            VStack(alignment: .leading, spacing: 9) {
-                HStack {
-                    Text("Build from Terminal").font(.headline)
-                    Spacer()
-                    Picker("Build tool", selection: $tool) {
-                        ForEach(BuildTool.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                }
-                Text(tool.hint).foregroundStyle(.secondary)
-                if let helper = VolumeClient().executable {
-                    let commandPrefix = VolumeLocation.runPrefix(helper: helper.path, store: state.path)
-                    command("\(commandPrefix) \(tool.command)")
-                }
-            }
+        case "builds", "go", "rust":
+            LanguageCacheControls(volume: state, choice: $cachePlan, useRules: $useRules)
         case "databases":
             Text("Use a test database or a consistent snapshot. Close all database connections before ejecting.")
                 .foregroundStyle(.secondary)
@@ -198,19 +173,19 @@ struct VolumeDetails: View {
                 .foregroundStyle(.secondary)
         }
     }
+}
 
-    private func command(_ text: String) -> some View {
-        HStack {
-            Text(text).font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            CopyButton(label: "Copy command", value: text).id(text)
-        }
+extension VolumeStatus {
+    /// Never reuse a previous measurement after a failed verification or remount.
+    func verifiedSharing(after check: VolumeLibrary.Verification?) -> BlockSharing? {
+        guard check == .passed, canMount, sharedBlocks == true else { return nil }
+        return sharing
     }
 }
 
 private struct DiskUsage: View {
     let state: VolumeStatus
+    let verification: VolumeLibrary.Verification?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -227,7 +202,7 @@ private struct DiskUsage: View {
                 Text(engine).font(.callout).foregroundStyle(.secondary)
             }
             HStack {
-                Text([state.codec?.uppercased(), state.blockBytes.map { "\(format($0)) blocks" },
+                Text([state.codecTitle, state.blockBytes.map { "\(format($0)) blocks" },
                       state.sharedBlocks == true ? "Deduplication on" : nil].compactMap { $0 }.joined(separator: " · "))
                 Spacer()
                 if let available = state.hostAvailableBytes {
@@ -238,6 +213,18 @@ private struct DiskUsage: View {
             if state.accessible, let used = state.usedBytes, state.physicalBytes > 0, used > 0 {
                 let factor = Double(used) / Double(state.physicalBytes)
                 Text("At last check, APFS used \(factor, format: .number.precision(.fractionLength(2)))× the space on disk. Both estimates include metadata.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else if let sharing = state.verifiedSharing(after: verification) {
+                let saved = format(Int64(clamping: sharing.savedBytes))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(sharing.sharedSlots.formatted()) of \(sharing.slots.formatted()) blocks reused · \(saved) payload saved")
+                        .monospacedDigit()
+                    Text("Only identical blocks within one volume share space. Savings exclude journals and metadata.")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.callout)
+            } else if state.canMount && state.sharedBlocks == true && verification != .failed {
+                Text("Choose Verify to measure how much space identical blocks share on this volume.")
                     .font(.callout).foregroundStyle(.secondary)
             } else if state.cleanupPending != true && state.storageError == nil {
                 Text("Refresh while mounted to compare APFS usage with physical storage.")
@@ -270,7 +257,7 @@ private struct DiskUsage: View {
     }
 }
 
-private struct CopyButton: View {
+struct CopyButton: View {
     let label: String
     let value: String
     @State private var copied = false

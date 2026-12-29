@@ -1,4 +1,5 @@
 import AppKit
+import SmartDiskEngine
 import SmartDiskKit
 import SwiftUI
 
@@ -6,21 +7,18 @@ import SwiftUI
 struct NewVolumeView: View {
     let library: VolumeLibrary
     @Binding var preference: String
-    @State private var extensionID: String
+    @State private var settings: VolumeCreation
     @State private var editedName: String?
     @State private var folder = VolumeLocation.home
     @State private var selectedSize: Int?
 
+    private var extensionID: String { settings.extensionID }
     private var size: Int { selectedSize ?? VolumeLocation.suggestedSize(for: extensionID) }
 
-    init(library: VolumeLibrary, preference: Binding<String>) {
+    init(library: VolumeLibrary, preference: Binding<String>, preset: StoragePolicy? = nil) {
         self.library = library
         self._preference = preference
-        self._extensionID = State(initialValue: SmartDiskExtensions.suggestedID(in: preference.wrappedValue))
-    }
-
-    private var choice: (any StorageExtension)? {
-        SmartDiskExtensions.all.first { $0.id == extensionID }
+        self._settings = State(initialValue: VolumeCreation(preference: preference.wrappedValue, preset: preset))
     }
 
     private var isEnabled: Binding<Bool> {
@@ -43,34 +41,43 @@ struct NewVolumeView: View {
     private var valid: Bool { VolumeLocation.validName(name) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Image(systemName: "externaldrive.badge.plus")
                     .font(.system(size: 30)).foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("New volume").font(.title2.bold())
-                    Text("One extension applies to every file in this new volume. Existing files stay in place.")
+                    Text("These settings stay fixed for the entire volume. Existing files stay in place.")
                         .foregroundStyle(.secondary)
                 }
             }
 
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 18) {
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 15) {
                 GridRow(alignment: .firstTextBaseline) {
                     Text("Extension").gridColumnAlignment(.trailing)
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Picker("Extension", selection: $extensionID) {
-                                ForEach(SmartDiskExtensions.all, id: \.id) { ext in
+                            Picker("Extension", selection: $settings.extensionID) {
+                                ForEach(SmartDiskExtensions.all.filter { $0.volumeID != nil }, id: \.id) { ext in
                                     Label(ext.title, systemImage: ext.symbol).tag(ext.id)
+                                }
+                                if settings.choice == nil {
+                                    Text("Unavailable extension").tag(extensionID).disabled(true)
                                 }
                             }
                             .labelsHidden()
                             .frame(maxWidth: 368, alignment: .leading)
                             Toggle("Enabled", isOn: isEnabled).toggleStyle(.switch).controlSize(.small)
+                                .disabled(settings.choice == nil)
                                 .help("Use this extension for previews and new volumes")
                         }
-                        Text(choice?.detail ?? "").font(.callout).foregroundStyle(.secondary)
+                        Text(settings.choice?.detail ?? "Choose an extension that supports volumes.")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    Text("Codec")
+                    compressionSettings
                 }
                 GridRow(alignment: .firstTextBaseline) {
                     Text("Name")
@@ -100,7 +107,7 @@ struct NewVolumeView: View {
                             ForEach(VolumeLocation.sizes, id: \.self) { value in Text("\(value) GiB").tag(value) }
                         }
                         .labelsHidden().pickerStyle(.segmented)
-                        Text("The storage disk can fill before this limit. Space is allocated as you write.")
+                        Text("Space is allocated as you write. If the storage disk fills first, writes can fail.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
@@ -123,11 +130,61 @@ struct NewVolumeView: View {
                 }
                 Spacer()
                 Button("Create and mount") {
-                    library.create(in: folder, name: name, extensionID: extensionID, gib: size)
+                    library.create(in: folder, name: name, extensionID: extensionID, gib: size,
+                                   codec: settings.codec, blockKiB: settings.blockKiB)
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-                .disabled(choice == nil || !valid || !isEnabled.wrappedValue)
+                .disabled(!settings.supported || !valid || !isEnabled.wrappedValue)
             }
+        }
+    }
+
+    private var compressionSettings: some View {
+        let automaticCodec = settings.choice.map { "Automatic · \($0.codec.title)" } ?? "Automatic"
+        let automaticBlock = settings.choice.map { "Automatic · \($0.blockBytes / 1024) KiB" } ?? "Automatic"
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Picker("Codec", selection: $settings.codec) {
+                    Text(automaticCodec).tag(nil as Codec?)
+                    ForEach(Codec.available, id: \.self) { codec in
+                        Text(codec.title).tag(Optional(codec))
+                    }
+                    if let codec = settings.codec, !codec.isAvailable {
+                        Text(codec.title).tag(Optional(codec)).disabled(true)
+                    }
+                }
+                .labelsHidden().frame(maxWidth: 205)
+                Text("Block size")
+                Picker("Block size", selection: $settings.blockKiB) {
+                    Text(automaticBlock).tag(nil as Int?)
+                    ForEach(VolumeCreation.blockSizesKiB, id: \.self) { kib in
+                        Text("\(kib) KiB").tag(Optional(kib))
+                    }
+                    if let kib = settings.blockKiB, !VolumeCreation.blockSizesKiB.contains(kib) {
+                        Text("Invalid block size").tag(Optional(kib)).disabled(true)
+                    }
+                }
+                .labelsHidden().frame(maxWidth: 205)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                if !settings.supported {
+                    Text("These settings are unavailable on this Mac. Choose supported values or Automatic.")
+                        .foregroundStyle(.red)
+                } else if let codec = settings.effectiveCodec {
+                    Text(codec.detail)
+                    if codec == .raw {
+                        Text("Smaller blocks reduce work for small edits. Larger blocks use fewer index entries.")
+                        Text("SmartDisk skips all-zero blocks and stores other blocks uncompressed.")
+                    } else {
+                        Text("Smaller blocks reduce work for small edits. Larger blocks may compress better.")
+                        Text("SmartDisk skips all-zero blocks. Blocks that don’t shrink stay uncompressed.")
+                    }
+                    if settings.choice?.sharesBlocks == true {
+                        Text("Identical blocks share storage within this volume.")
+                    }
+                }
+            }
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 

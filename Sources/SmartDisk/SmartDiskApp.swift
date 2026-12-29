@@ -1,4 +1,5 @@
 import AppKit
+import SmartDiskEngine
 import SwiftUI
 
 @main
@@ -15,15 +16,28 @@ struct SmartDiskApp: App {
 @MainActor
 struct WorkspaceView: View {
     @State private var library: VolumeLibrary
-    @AppStorage("enabledExtensions") private var preference = ""
+    @State private var rulebook: RuleLibrary
+    @State private var preview = PreviewSession()
+    @State private var preset: StoragePolicy?
+    @AppStorage(BuildPlacement.Preference.enabled) private var preference = ""
     @Environment(\.scenePhase) private var phase
 
-    init(library: VolumeLibrary = VolumeLibrary()) {
+    init(library: VolumeLibrary = VolumeLibrary(), rulebook: RuleLibrary = RuleLibrary()) {
         _library = State(initialValue: library)
+        _rulebook = State(initialValue: rulebook)
     }
 
     private var selection: Binding<Screen?> {
-        Binding(get: { library.screen }, set: { if let next = $0 { library.show(next) } })
+        Binding(get: { library.screen }, set: {
+            guard let next = $0, !library.busy, library.screen != next else { return }
+            preset = nil
+            library.show(next)
+        })
+    }
+
+    private func createVolume(_ policy: StoragePolicy) {
+        preset = policy
+        library.show(.newVolume)
     }
 
     var body: some View {
@@ -33,6 +47,7 @@ struct WorkspaceView: View {
                     if #available(macOS 26, *) {
                         Label("New volume", systemImage: "plus.circle").tag(Screen.newVolume)
                     }
+                    Label("Storage rules", systemImage: "slider.horizontal.3").tag(Screen.rules)
                     Label("Storage preview", systemImage: "magnifyingglass").tag(Screen.preview)
                 }
                 if #available(macOS 26, *), !library.locations.isEmpty {
@@ -76,8 +91,18 @@ struct WorkspaceView: View {
                     }
                     Group {
                         switch library.screen {
-                        case .preview: InspectorView(preference: $preference)
-                        case .newVolume: NewVolumeView(library: library, preference: $preference)
+                        case .rules:
+                            RuleSettingsView(book: rulebook, preference: $preference, createVolume: createVolume)
+                        case .preview:
+                            if let rules = rulebook.current {
+                                InspectorView(preference: $preference, session: preview, rules: rules,
+                                              locations: library.locations, createVolume: createVolume)
+                            } else {
+                                Label("Review the saved rules before scanning.", systemImage: "exclamationmark.triangle")
+                                Button("Storage rules") { library.show(.rules) }
+                            }
+                        case .newVolume:
+                            NewVolumeView(library: library, preference: $preference, preset: preset).id(preset)
                         case let .volume(path):
                             VolumeDetails(library: library, path: path, preference: $preference).id(path)
                         }
@@ -105,6 +130,8 @@ struct WorkspaceView: View {
         .onChange(of: phase) { _, current in
             if current == .active { library.refreshMountedVolume() }
         }
+        .onChange(of: preference) { preview.clear() }
+        .onChange(of: rulebook.current) { preview.clear() }
     }
 
     private func chooseStore() {

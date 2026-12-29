@@ -1,14 +1,23 @@
 import Darwin
 import Foundation
 import ImageStore
+import SmartDiskEngine
 import VolumeSupport
 
 let usage = """
-Usage: smartdisk-volume create FOLDER (development|builds|databases) SIZE_GiB
-              [--codec lz4|lzbitmap|lzfse|raw] [--block-kib 4|8|16|32|64|128]
+Usage: smartdisk-volume create FOLDER (development|builds|databases|go|rust) SIZE_GiB
+              [--codec lz4|lzbitmap|lzfse|lzmesh|lzraven|raw] [--block-kib 4|8|16|32|64|128]
        smartdisk-volume (mount|status|checkpoint|eject|verify|compact) FOLDER
        smartdisk-volume export FOLDER NEW_IMAGE.raw
-       smartdisk-volume run FOLDER -- COMMAND [ARG ...]
+       smartdisk-volume run FOLDER [CACHE_OPTION] -- COMMAND [ARG ...]
+       smartdisk-volume run-build --saved ARTIFACT [CACHE_OPTION] -- COMMAND [ARG ...]
+       smartdisk-volume run-build RULES.json ARTIFACT FOLDER [FOLDER ...] [CACHE_OPTION] -- COMMAND [ARG ...]
+
+Choose one CACHE_OPTION for a language volume or a general builds volume.
+  --go-caches build|modules|both   Go defaults to both. All projects share the selected caches.
+  --rust-caches build|home|both    Rust defaults to build output per checkout.
+Rust home uses a separate Cargo home. It does not inherit global Cargo settings or credentials.
+Without options a general builds volume redirects Cargo output and Go build cache only.
 """
 
 func control(_ root: URL, _ command: CChar) throws -> Data {
@@ -33,6 +42,9 @@ func control(_ root: URL, _ command: CChar) throws -> Data {
 func execute(_ args: [String], helper: String) throws -> Data {
     guard args.count >= 2 else { throw Problem(usage) }
     let action = args[0]
+    if action == "run-build" {
+        try runBuild(args, engine: String(cString: sdi_engine()))
+    }
     let root = try Workspace.path(args[1])
     if action == "create" {
         guard args.count >= 4, let size = UInt64(args[3]) else { throw Problem(usage) }
@@ -73,11 +85,15 @@ func execute(_ args: [String], helper: String) throws -> Data {
         guard let destination else { throw Problem(usage) }
         return try workspace.export(to: destination).json()
     case "run":
-        guard args.count >= 4, args[2] == "--" else { throw Problem(usage) }
-        // Pass argv after the program name, run, storage folder and "--"
+        guard let separator = args.dropFirst(2).firstIndex(of: "--"), separator + 1 < args.count else {
+            throw Problem(usage)
+        }
+        let caches = try BuildCaches(args[2..<separator])
+        // Pass argv after the program name, run, storage folder, options and "--"
         // verbatim. Decoding arbitrary command arguments as UTF-8 can change
         // their bytes. Reallocating them can truncate a command on failure.
-        try runCommand(CommandLine.unsafeArgv.advanced(by: 4), workspace: workspace, cwd: original)
+        try runCommand(CommandLine.unsafeArgv.advanced(by: separator + 2), workspace: workspace,
+                       cwd: original, caches: caches)
     default: throw Problem(usage)
     }
 }
@@ -91,7 +107,7 @@ if args == ["--help"] || args == ["-h"] { print(usage); exit(0) }
 let serverMode = args.first == "serve"
 if serverMode { signal(SIGHUP, SIG_IGN) }
 signal(SIGPIPE, SIG_IGN)
-if args.first != "run" { umask(0o077) }
+if args.first != "run" && args.first != "run-build" { umask(0o077) }
 do {
     guard #available(macOS 26.0, *) else { throw Problem("Mounted volumes require macOS 26 or newer.") }
     if serverMode { try check(sd_prepare_shutdown(), "Configuring a clean shutdown") }

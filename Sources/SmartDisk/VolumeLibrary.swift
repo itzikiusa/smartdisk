@@ -22,6 +22,32 @@ enum SmartDiskExtensions {
     }
 }
 
+/// Keep Automatic distinct from a specific choice, even when both resolve
+/// to the same value. Only Automatic follows subsequent extension changes.
+struct VolumeCreation {
+    static let blockSizesKiB = [4, 8, 16, 32, 64, 128]
+    var extensionID: String
+    var codec: Codec?
+    var blockKiB: Int?
+
+    init(preference: String, preset: StoragePolicy? = nil) {
+        extensionID = preset?.extensionID ?? SmartDiskExtensions.suggestedID(in: preference)
+        codec = preset?.codec
+        // An invalid rule must never silently round to a valid, different block size.
+        blockKiB = preset.map { $0.blockBytes.isMultiple(of: 1024) ? $0.blockBytes / 1024 : 0 }
+    }
+
+    var choice: (any StorageExtension)? {
+        SmartDiskExtensions.all.first { $0.id == extensionID && $0.volumeID != nil }
+    }
+    var effectiveCodec: Codec? { codec ?? choice?.codec }
+    var effectiveBlockKiB: Int? { blockKiB ?? choice.map { $0.blockBytes / 1024 } }
+    var supported: Bool {
+        guard choice != nil, let effectiveBlockKiB else { return false }
+        return effectiveCodec?.isAvailable == true && Self.blockSizesKiB.contains(effectiveBlockKiB)
+    }
+}
+
 enum VolumeLocation {
     static var home: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -32,7 +58,7 @@ enum VolumeLocation {
     static let sizes = [8, 32, 128, 256, 512]
 
     static func suggestedSize(for extensionID: String) -> Int {
-        extensionID == "builds" ? 128 : 32
+        ["builds", "go", "rust"].contains(extensionID) ? 128 : 32
     }
 
     static func validName(_ name: String) -> Bool {
@@ -41,8 +67,17 @@ enum VolumeLocation {
             name.rangeOfCharacter(from: .controlCharacters.union(.init(charactersIn: "/:"))) == nil
     }
 
-    static func runPrefix(helper: String, store: String) -> String {
-        "\(shellQuote(helper)) run \(shellQuote(store)) --"
+    static func runPrefix(helper: String, store: String, caches: LanguageCachePlan? = nil) -> String {
+        "\(shellQuote(helper)) run \(shellQuote(store))\(cacheOptions(caches)) --"
+    }
+
+    static func buildPrefix(helper: String, artifact: String, caches: LanguageCachePlan? = nil) -> String {
+        "\(shellQuote(helper)) run-build --saved \(shellQuote(artifact))\(cacheOptions(caches)) --"
+    }
+
+    private static func cacheOptions(_ caches: LanguageCachePlan?) -> String {
+        guard let flags = caches?.flags else { return "" }
+        return " " + flags
     }
 
     private static func shellQuote(_ path: String) -> String {
@@ -51,7 +86,7 @@ enum VolumeLocation {
 }
 
 enum Screen: Hashable {
-    case preview, newVolume, volume(String)
+    case preview, rules, newVolume, volume(String)
 }
 
 @Observable
@@ -61,7 +96,7 @@ final class VolumeLibrary {
 
     private let client: VolumeClient
     private let defaults: UserDefaults
-    private static let savedKey = "volumeFolders"
+    private static let savedKey = BuildPlacement.Preference.stores
     private(set) var locations: [String]
     private(set) var screen: Screen
     private(set) var status: VolumeStatus?
@@ -119,14 +154,20 @@ final class VolumeLibrary {
         }
     }
 
-    func create(in folder: URL, name: String, extensionID: String, gib: Int) {
+    func create(in folder: URL, name: String, extensionID: String, gib: Int,
+                codec: Codec? = nil, blockKiB: Int? = nil) {
         guard VolumeLocation.validName(name), VolumeLocation.sizes.contains(gib),
-              SmartDiskExtensions.all.contains(where: { $0.id == extensionID }) else { return }
+              SmartDiskExtensions.all.contains(where: { $0.id == extensionID && $0.volumeID != nil }) else { return }
         let store = folder.appendingPathComponent(name, isDirectory: true)
         perform("Creating volume…") {
-            let state = try await self.client.run(.create(extensionID: extensionID, gib: gib), in: store)
+            let action = VolumeAction.create(extensionID: extensionID, gib: gib, codec: codec, blockKiB: blockKiB)
+            let state = try await self.client.run(action, in: store)
             // Keep a successfully created store even if the first mount fails.
             self.remember(state)
+            guard state.id == extensionID, codec == nil || state.codec == codec?.name,
+                  blockKiB == nil || state.blockBytes == blockKiB.map({ Int64($0) * 1024 }) else {
+                throw VolumeError(message: "The new volume’s settings differ from your selection. Review them before mounting.")
+            }
             if state.canMount {
                 self.operation = "Mounting volume…"
                 try await self.changeMount(state)

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SmartDiskEngine
 import SmartDiskKit
@@ -17,6 +18,27 @@ final class InspectorTests: XCTestCase {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file)
         return file
+    }
+
+    func testWildcardSkipsBackingFoldersAndInterruptedCopies() throws {
+        let root = try fixture()
+        let data = Data(repeating: 1, count: 500)
+        try put(data, "ordinary/file.raw", in: root)
+        try put(data, "unrelated/image.sdb", in: root)
+        try put(data, "Store/image.sdb", in: root)
+        try put(data, "Store/image.sdb-wal", in: root)
+        try put(data, "Store/.transport/file", in: root)
+        try put(data, ".smartdisk-copy-temp/partial.raw", in: root)
+        try put(data, ".git/objects/private/blob.rs", in: root)
+        try put(data, ".smartdisk-export-\(UUID().uuidString)/image.raw", in: root)
+        try put(data, ".smartdisk-\(UUID().uuidString)/seed.raw", in: root)
+        try put(data, "\u{0301}file.rs", in: root)
+        let policy = StoragePolicy(extensionID: "development", codec: .lz4, blockBytes: 16384)
+        let inspector = Inspector(rules: StorageRules(rules: [StorageRule(folder: nil, patterns: ["*"], policy: policy)]))
+        let report = try inspector.inspect(root, enabled: ["development"], collectManifest: true)
+        XCTAssertEqual(Set(report.manifest.map(\.relativePath)), ["ordinary/file.raw", "unrelated/image.sdb", "\u{0301}file.rs"])
+        XCTAssertThrowsError(try inspector.inspect(root.appendingPathComponent("Store"), enabled: ["development"]))
+        XCTAssertThrowsError(try inspector.inspect(root.appendingPathComponent(".git/objects"), enabled: ["development"]))
     }
 
     func testEverySelectionIncludingAllOff() throws {
@@ -87,6 +109,13 @@ final class InspectorTests: XCTestCase {
                 XCTAssertLessThanOrEqual(packed.bytes.count, bytes.count)
                 XCTAssertEqual(try packed.codec.decode(packed.bytes, size: bytes.count), bytes)
                 if bytes.count <= 1 { XCTAssertEqual(packed.codec, .raw) }
+                if codec.isAvailable && bytes.count == Codec.blockSize {
+                    XCTAssertEqual(packed.codec, codec, "An available codec unexpectedly returned raw bytes")
+                }
+                if !codec.isAvailable {
+                    XCTAssertEqual(packed.codec, .raw)
+                    XCTAssertThrowsError(try codec.decode(packed.bytes, size: bytes.count))
+                }
                 if packed.codec != .raw {
                     var badChecksum = packed.bytes
                     badChecksum[badChecksum.endIndex - 1] ^= 1
@@ -108,9 +137,110 @@ final class InspectorTests: XCTestCase {
         }
         let root = try fixture()
         try put(Data([0]), "x.other", in: root)
-        let engine = Inspector(registry: Registry(Registry.standard.extensions + [Extra()]))
+        let registry = Registry(Registry.standard.extensions + [Extra()])
+        let engine = Inspector(registry: registry)
         let result = try engine.inspect(root, enabled: ["extra"])
         XCTAssertEqual(result.extensions["extra"]?.files, 1)
         XCTAssertThrowsError(try engine.inspect(root, enabled: ["bad-id"]))
+        let extra = StoragePolicy(extensionID: "extra", codec: .raw, blockBytes: 4096)
+        let spec = StorageRules(rules: [StorageRule(folder: nil, patterns: ["other"], policy: extra)])
+        XCTAssertThrowsError(try spec.validated())
+        XCTAssertEqual(try spec.validated(registry: registry), spec)
+        let custom = try Inspector(registry: registry, rules: spec).inspect(root, enabled: ["extra"])
+        XCTAssertEqual(custom.policies[extra.key]?.files, 1)
+    }
+
+    func testPolicyTotalsShareOnlyWithIdenticalPolicy() throws {
+        let root = try fixture()
+        let raw = StoragePolicy(extensionID: "builds", codec: .raw, blockBytes: 4096)
+        let wide = StoragePolicy(extensionID: "builds", codec: .raw, blockBytes: 8192)
+        let packed = StoragePolicy(extensionID: "builds", codec: .lz4, blockBytes: 4096)
+        let rules = StorageRules(rules: [
+            StorageRule(folder: nil, patterns: ["blob"], policy: raw),
+            StorageRule(folder: root.appendingPathComponent("one").path, patterns: ["blob"], policy: wide),
+            StorageRule(folder: nil, patterns: ["packed"], policy: packed),
+            StorageRule(folder: nil, patterns: ["swift"], policy: nil),
+        ])
+        let chunk = Data(repeating: 3, count: 4096)
+        try put(chunk + chunk, "two/a.blob", in: root)
+        try put(chunk, "two/b.BLOB", in: root)
+        try put(chunk, "one/c.blob", in: root)
+        try put(chunk, "d.packed", in: root)
+        try put(chunk, "excluded.swift", in: root)
+        try put(chunk, "fallback.md", in: root)
+        let result = try Inspector(rules: rules).inspect(root, enabled: ["builds", "development"])
+        XCTAssertTrue(result.manifest.isEmpty)
+        XCTAssertEqual(result.policies.count, 4)
+        XCTAssertEqual(result.policyDetails[raw.key], raw)
+        XCTAssertEqual(result.policies[raw.key]?.files, 2)
+        XCTAssertEqual(result.policies[raw.key]?.repeated, 8192)
+        XCTAssertEqual(result.policies[raw.key]?.payload, 4096)
+        XCTAssertEqual(result.policies[wide.key]?.repeated, 0)
+        XCTAssertEqual(result.policies[wide.key]?.payload, 4096)
+        let encoded = Int64(Codec.lz4.encode(chunk).bytes.count)
+        XCTAssertEqual(result.policies[packed.key]?.repeated, 0)
+        XCTAssertEqual(result.policies[packed.key]?.payload, encoded)
+        XCTAssertEqual(result.extensions["builds"]?.files, 4)
+        XCTAssertEqual(result.extensions["builds"]?.logical, 4096 * 5)
+        XCTAssertEqual(result.extensions["builds"]?.repeated, 8192)
+        XCTAssertEqual(result.extensions["builds"]?.payload, 8192 + encoded)
+        XCTAssertEqual(result.extensions["development"]?.files, 1)
+        let decoded = try JSONDecoder().decode(Report.self, from: JSONEncoder().encode(result))
+        XCTAssertEqual(decoded.extensions, result.extensions)
+        XCTAssertEqual(decoded.policies, result.policies)
+        XCTAssertEqual(decoded.policyDetails, result.policyDetails)
+    }
+
+    func testManifestHashesAllInputIncludingEmptySparseAndRepeatedBlocks() throws {
+        let root = try fixture()
+        let policy = StoragePolicy(extensionID: "builds", codec: .lz4, blockBytes: 4096)
+        let spec = StorageRules(rules: [
+            StorageRule(folder: nil, patterns: ["*"], policy: policy),
+            StorageRule(folder: nil, patterns: ["skip"], policy: nil),
+        ])
+        let chunk = Data(repeating: 9, count: 4096)
+        let bytes = chunk + Data(count: 4096) + chunk + Data([17])
+        let filename = "private folder/data-π.bin"
+        try put(bytes, filename, in: root)
+        try put(Data(), "empty", in: root)
+        try put(bytes, "native.skip", in: root)
+        try put(bytes, ".git/excluded", in: root)
+        let result = try Inspector(rules: spec).inspect(root, enabled: ["builds"], collectManifest: true)
+        XCTAssertEqual(result.manifest.count, 2)
+        XCTAssertEqual(result.extensions["builds"]?.repeated, 4096)
+        for (path, content) in [(filename, bytes), ("empty", Data())] {
+            let record = try XCTUnwrap(result.manifest.first { $0.relativePath == path })
+            XCTAssertEqual(record.policy, policy)
+            XCTAssertEqual(record.logicalBytes, Int64(content.count))
+            XCTAssertEqual(record.sha256, Data(SHA256.hash(data: content)))
+        }
+        let json = try JSONEncoder().encode(result)
+        let text = String(decoding: json, as: UTF8.self)
+        XCTAssertFalse(text.contains("manifest"))
+        XCTAssertFalse(text.contains("private folder"))
+        XCTAssertFalse(text.contains(Data(SHA256.hash(data: bytes)).base64EncodedString()))
+        XCTAssertTrue(try JSONDecoder().decode(Report.self, from: json).manifest.isEmpty)
+    }
+
+    func testDefaultJSONStaysCompatibleWhileInMemoryReportIncludesPolicies() throws {
+        let root = try fixture()
+        try put(Data([8]), "sample.swift", in: root)
+        let result = try Inspector().inspect(root, enabled: ["development"], collectManifest: true)
+        let record = try XCTUnwrap(result.manifest.first)
+        XCTAssertEqual(record.relativePath, "sample.swift")
+        XCTAssertEqual(result.policies[record.policy.key], result.extensions["development"])
+        let data = try JSONEncoder().encode(result)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(Set(json.keys), ["extensions", "linked", "skipped", "indexFull"])
+        let legacy = try JSONDecoder().decode(Report.self, from: data)
+        XCTAssertEqual(legacy.extensions, result.extensions)
+        XCTAssertTrue(legacy.manifest.isEmpty)
+    }
+
+    func testInvalidRulesStopInspectionBeforeDefaultClassification() throws {
+        let root = try fixture()
+        try put(Data([8]), "sample.swift", in: root)
+        let rules = StorageRules(rules: [StorageRule(folder: nil, patterns: ["*.*"], policy: nil)])
+        XCTAssertThrowsError(try Inspector(rules: rules).inspect(root, enabled: ["development"]))
     }
 }

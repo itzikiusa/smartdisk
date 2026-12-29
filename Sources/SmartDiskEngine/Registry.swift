@@ -3,9 +3,11 @@ import SmartDiskKit
 import Development
 import Builds
 import Databases
+import GoCaches
+import RustCaches
 
 public struct Registry: Sendable {
-    public static let standard = Registry([Databases(), Builds(), Development()])
+    public static let standard = Registry([Databases(), GoCaches(), RustCaches(), Builds(), Development()])
     public let extensions: [any StorageExtension]
 
     public init(_ extensions: [any StorageExtension]) {
@@ -18,13 +20,19 @@ public struct Registry: Sendable {
         self.extensions = extensions
     }
 
-    /// Resolve ownership before filtering. Disabling builds must never send vendored .rs files
-    /// through the development extension, even when a dependency cache is the selected root.
+    /// The language caches specialize Builds only when enabled. All other
+    /// owners claim their files before filtering, so disabling Builds cannot
+    /// reclassify a vendored .rs or .go file as ordinary source.
     public func owner(of file: URL, enabled: Set<String>) -> (any StorageExtension)? {
         let path = FilePath(file)
-        guard let match = extensions.first(where: { $0.matches(path) }), enabled.contains(match.id) else {
-            return nil
+        // Cargo credentials must not fall through to the generic .toml matcher.
+        // Ordinary Cargo configuration retains its original classification.
+        if path.isCargoCredential { return nil }
+        for candidate in extensions {
+            let selected = enabled.contains(candidate.id)
+            if !selected && (candidate.id == "go" || candidate.id == "rust") { continue }
+            if candidate.matches(path) { return selected ? candidate : nil }
         }
-        return match
+        return nil
     }
 }
