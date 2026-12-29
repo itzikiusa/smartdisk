@@ -60,6 +60,31 @@ final class CargoPackageTests: XCTestCase {
         }
     }
 
+    func testNativeIncrementalIsOptInAndNeverAcceptsFreeFormCompilerOptions() throws {
+        let normal = try CargoPackageBuild(command: command)
+        XCTAssertFalse(normal.nativeIncremental)
+        var args = command
+        args[1] = "rustc"
+        let active = try CargoPackageBuild(command: args)
+        XCTAssertTrue(active.nativeIncremental)
+        XCTAssertNoThrow(try CargoPackageBuild(command: args + ["--message-format=json"]))
+        for extra in [["--"], ["--", "-Cincremental=/tmp"], ["--", "-C", "incremental=."],
+                      ["--lib"], ["--bin", "other"], ["--tests"], ["--release"]] {
+            XCTAssertThrowsError(try CargoPackageBuild(command: args + extra))
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for value in ["", "0", "false", "01"] {
+            let env = ["HOME": root.path, "CARGO_INCREMENTAL": value]
+            XCTAssertThrowsError(try active.settings(project: root.path, environment: env))
+            XCTAssertNoThrow(try normal.settings(project: root.path, environment: env))
+        }
+        for env in [["HOME": root.path], ["HOME": root.path, "CARGO_INCREMENTAL": "1"]] {
+            XCTAssertNoThrow(try active.settings(project: root.path, environment: env))
+        }
+    }
+
     func testConfigIdentityAndConflictingEnvironment() throws {
         let build = try CargoPackageBuild(command: command)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

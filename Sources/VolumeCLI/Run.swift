@@ -8,6 +8,20 @@ private func environment(_ key: String, _ value: String) throws {
     guard setenv(key, value, 1) == 0 else { throw Problem("Could not set \(key).") }
 }
 
+/// The parser disallows caller-provided compiler flags. Pass the managed
+/// absolute path as a single argument even when the cache name has spaces.
+private func runCargo(_ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
+                      count: Int, incremental: String?) throws -> Int32 {
+    guard let incremental else { return sd_run_cargo(argv) }
+    let separator = strdup("--")
+    let flag = strdup("-Cincremental=" + incremental)
+    defer { free(separator); free(flag) }
+    guard let separator, let flag else { throw Problem("Could not prepare the Cargo command.") }
+    var args = Array(UnsafeBufferPointer(start: argv, count: count))
+    args.append(contentsOf: [separator, flag, nil])
+    return sd_run_cargo(&args)
+}
+
 // Refuse an existing cache root (or ancestor) that would redirect this
 // launch off the volume. The compiler creates any missing directories.
 private func checkCachePath(_ relative: String, pin: Int32, device: dev_t) throws {
@@ -111,9 +125,9 @@ func runCommand(_ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
             args.append(argument)
         }
         let request = try CargoPackageBuild(command: args)
-        let result = try request.withCache(directory: package, project: cwd, mount: mount) { settings in
+        let result = try request.withCache(directory: package, project: cwd, mount: mount) { settings, incremental in
             for (key, value) in settings { try environment(key, value) }
-            let status = sd_run_cargo(argv)
+            let status = try runCargo(argv, count: args.count, incremental: incremental)
             guard status >= 0 else { throw Problem("Could not run Cargo (\(String(cString: strerror(errno)))).") }
             // APFS can report deferred write errors after Cargo exits. Flush
             // the pinned volume before accepting a new native receipt.

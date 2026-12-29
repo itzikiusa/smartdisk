@@ -11,10 +11,13 @@ struct PackageFiles {
     let host, volume: dev_t
     var target: String { native + "/target" }
     var package: String { native + "/package" }
+    var incremental: String { native + "/incremental" }
     var intermediates: String { root + "/intermediates" }
     var units: String { intermediates + "/debug/build" }
     var link: String { units + "/" + build.package }
-    var nativeDirs: [String] { [native, package, target, target + "/debug"] }
+    var nativeDirs: [String] {
+        [native, package, target, target + "/debug"] + (build.nativeIncremental ? [incremental] : [])
+    }
     var mountDirs: [String] { [root, intermediates, intermediates + "/debug", units] }
     static let changed = PackageFailure("The package cache is incomplete or changed. Keep both locations and choose a fresh native directory.")
     static let invalid = PackageFailure("Choose a new native directory outside the checkout and volume folder, with a user-owned parent on the host drive.")
@@ -42,7 +45,10 @@ struct PackageFiles {
         self.project = project
         self.mount = mount
         let store = (mount as NSString).deletingLastPathComponent
+        // Preserve the original key for build. Switching to rustc creates
+        // a separate pair and cannot silently adopt a previous cache.
         let identity = [mount, project, build.package, build.binary, build.cargo]
+            + (build.nativeIncremental ? ["native-incremental"] : [])
         native = directory == "auto" ? home + "/Library/Caches/SmartDisk-" + Self.key(identity) : directory
         root = mount + "/.smartdisk-package-" + Self.key(identity + [native])
         let parent = (native as NSString).deletingLastPathComponent
@@ -97,6 +103,13 @@ struct PackageFiles {
               try fm.destinationOfSymbolicLink(atPath: link) == package else { throw Self.changed }
         let local = try nativeDirs.map { try privateDirectory($0, on: host) }
         let mounted = try mountDirs.map { try privateDirectory($0, on: volume) }
+        if build.nativeIncremental {
+            for child in try fm.contentsOfDirectory(atPath: incremental) {
+                guard let item = try Self.info(incremental + "/" + child),
+                      item.st_uid == geteuid(), item.st_dev == host,
+                      item.st_mode & S_IFMT == S_IFDIR else { throw Self.changed }
+            }
+        }
         for child in try fm.contentsOfDirectory(atPath: units) where child != build.package {
             guard let item = try Self.info(units + "/" + child),
                   item.st_dev == volume, item.st_mode & S_IFMT != S_IFLNK else { throw Self.changed }
@@ -211,6 +224,9 @@ struct PackageFiles {
         guard expected == after else { throw Self.changed }
         if status == 0 {
             guard let output = after.output else { throw Self.changed }
+            if build.nativeIncremental, try FileManager.default.contentsOfDirectory(atPath: incremental).isEmpty {
+                throw PackageFailure("Cargo did not create the selected binary’s incremental cache.")
+            }
             try output.verify(publicPath: target + "/debug/" + build.binary)
             guard try checkOutputs() == output else { throw Self.changed }
         } else if let previous {

@@ -4,8 +4,32 @@ import tempfile
 import unittest
 
 from archive import abi, encode, fallback, guarded_writes, read_ranges, reuse_checks
-from collect import codec_replay, gui_trials, projects, scale_check, SIDES
+from collect import allocator_totals, codec_replay, gui_trials, projects, scale_check, SIDES
 from performance import original_builds
+
+
+class AllocatorCounts(unittest.TestCase):
+    def case(self, engine="rust", buffers="request"):
+        def stats(calls, n, maps=0):
+            return dict(operations=n, heap_calls=calls, mmap_calls=maps, requested_bytes=calls * 321)
+        return dict(engine=engine, buffers=buffers, setup=stats(1, 1), first=stats(7, 1, 2), warm=stats(20, 5))
+
+    def test_first_call_is_outside_the_repeated_probe(self):
+        rows = [self.case(), self.case(), self.case("blood"), self.case("rust", "reuse")]
+        sums = allocator_totals(rows)
+        self.assertEqual(sums["request"]["rust"], dict(cases=2, setup_calls=2, first_calls=14,
+                         first_maps=4, warm_ops=10, warm_calls=40, warm_bytes=12840))
+        self.assertEqual(sums["request"]["blood"]["warm_calls"], 20)
+        self.assertEqual(sums["reuse"]["rust"]["warm_ops"], 5)
+
+    def test_invalid_probe_cannot_lower_the_heap_totals(self):
+        for stage, key, value in (("first", "operations", 2), ("warm", "operations", 0),
+                                  ("warm", "heap_calls", -1), ("setup", "mmap_calls", False),
+                                  ("warm", "requested_bytes", 1.5)):
+            entry = self.case()
+            entry[stage][key] = value
+            with self.subTest(stage=stage, key=key), self.assertRaises(ValueError):
+                allocator_totals([entry])
 
 
 def example_trial(side):

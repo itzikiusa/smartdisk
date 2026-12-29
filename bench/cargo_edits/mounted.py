@@ -28,10 +28,11 @@ def exercise(args, root):
         env["DYLD_FALLBACK_LIBRARY_PATH"] = str(lib)
     cargo = sp.check_output([args.cargo, "--version"], text=True).strip()
     modes = ("compressed-final", "native-final")
-    direct = None
+    direct = active = None
     if cargo.split()[1] == "1.100.0":
         modes += ("units",)
         direct = PackageProbe(args, root, store, env)
+        active = PackageProbe(args, root, store, env, active=True)
     records = {key: [] for key in modes}
     paths = {}
 
@@ -115,12 +116,14 @@ def exercise(args, root):
                     command(mode, "build", *step)
             if direct:
                 direct.exercise(first)
+                active.exercise(first)
             checkpoint("checkpoint")
         finally:
             checkpoint("eject")
         checkpoint("verify")
     return dict(verified=True, engine=config["engine"], engine_build=config["engine_build"],
-                cargo=cargo, records=records, direct=direct.result() if direct else None)
+                cargo=cargo, records=records, direct=direct.result() if direct else None,
+                active=active.result() if active else None)
 
 
 def main():

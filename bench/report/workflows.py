@@ -7,8 +7,10 @@ from tuning import title
 from paired_builds import check_metrics, helper, integer, require, seconds
 
 NAMES = {"native": "Native APFS", "volume": "Whole build", "units": "Package (Python)",
-         "package": "Package (built-in)",
+         "package": "Package (built-in)", "active": "Package + incremental cache",
          "native-final": "Native executable", "compressed-final": "Changed ranges"}
+BUILTIN = ("package", "active")
+COMPARED = ("units", *BUILTIN)
 STAGES = ("cold", "unchanged", "edit", "warm", "restore")
 MOUNT = ("create", "mount", "eject", "verify", "remount", "last_eject", "last_verify")
 PATCH_FIELDS = {"native_peak_bytes", "changed_bytes", "patch_seconds"}
@@ -38,7 +40,7 @@ def check_schedule(record, names):
 
 def inventory(row, mode, *, digests=False):
     values = row["inventory"]
-    keys = {"cache", "native"} if mode in ("units", "native-final", "package") else {"cache"}
+    keys = {"cache", "native"} if mode in ("native-final", *COMPARED) else {"cache"}
     require(set(values) == keys, "incomplete storage roots")
     for entry in values.values():
         require(integer(entry["files"], 1) and integer(entry["logical_bytes"], 1)
@@ -58,7 +60,7 @@ def case(mode, trial, schedule, build, archives):
     rows = trial["samples"]
     names = [row["phase"] for row in rows]
     mounted = mode != "native"
-    wrapped = mode not in ("native", "volume", "package")
+    wrapped = mode not in ("native", "volume", *BUILTIN)
     cfg = trial["config"]
     require(bool(cfg) == mounted and all(not r.get("metrics", {}).get("errors")
             and not r.get("storage_error") and not r.get("verification_required")
@@ -113,10 +115,19 @@ def case(mode, trial, schedule, build, archives):
             binary = row["binary_bytes"]
             require(row["strip"] in ("symbols", "debuginfo", "none")
                     and build.setdefault("strip", row["strip"]) == row["strip"], "different stripping policy")
-        require(("external_check_s" in row) == (mode in ("units", "package"))
+        require(("external_check_s" in row) == (mode in COMPARED)
                 and ("included_check_s" in row) == (mode in ("native-final", "compressed-final"))
-                and row.get("builtin_verified", False) is (mode == "package"),
+                and row.get("builtin_verified", False) is (mode in BUILTIN),
                 "incorrect verification timing")
+        require(("incremental_files_bytes" in row) == (mode == "active"), "missing incremental verification")
+        if mode == "active":
+            require(build["incremental"] and integer(row["incremental_files_bytes"], 1)
+                    and (not fresh or row["incremental_files_bytes"] == seq[index - 1]["incremental_files_bytes"]),
+                    "invalid native compiler cache")
+            if phase in ("cold", "restore"):
+                snap = by_name["built" if phase == "cold" else "edited"]["inventory"]["native"]
+                require(snap["logical_bytes"] >= row["binary_bytes"] + row["incremental_files_bytes"],
+                        "compiler files missing from storage totals")
         if "external_check_s" in row:
             require(seconds(row["external_check_s"]), "invalid comparison duration")
         if wrapped:
@@ -153,9 +164,10 @@ def case(mode, trial, schedule, build, archives):
                   cargo_s=middle("cargo_seconds") if wrapped else None,
                   overhead_s=median(r["seconds"] - r["cargo_seconds"] - r.get("included_check_s", 0)
                                     for r in edits) if wrapped else None,
-                  external_s=middle("external_check_s") if mode in ("units", "package") else None,
+                  external_s=middle("external_check_s") if mode in COMPARED else None,
                   included_s=middle("included_check_s") if "included_check_s" in edits[0] else None,
-                  builtin_verified=mode == "package",
+                  builtin_verified=mode in BUILTIN,
+                  incremental_files_bytes=middle("incremental_files_bytes") if mode == "active" else None,
                   native_peak_bytes=max(r["native_peak_bytes"] for r in seq if not r["fresh"]) if measured_patch else None,
                   changed_bytes=middle("changed_bytes") if measured_patch else None,
                   patch_s=middle("patch_seconds") if measured_patch else None,
@@ -280,6 +292,9 @@ def markdown(data):
                    f'{h["written_bytes"]/1e6:.0f} MB | {cells} |')
         yield ""
         for c in group["cases"]:
+            if c["mode"] == "active":
+                yield (f'The native dependency graph and query cache totaled {c["incremental_files_bytes"]/1e6:.2f} MB '
+                       'by logical size on the median edit. Their allocation is included in native storage.\n')
             if c["mode"] != "compressed-final":
                 continue
             if c["native_peak_bytes"] is None:
@@ -298,7 +313,8 @@ def markdown(data):
            "checkpoint. The I/O table shows medians of selected helper operations at the virtual disk, "
            "including read-ahead. Those operations can overlap compiler work. Peak RSS covers the helper "
            "lifetime through the edits.\n")
-    yield ("Both package modes retain the target and selected package on native storage. The built-in command "
+    yield ("Package modes retain the target and selected package on native storage. The incremental option "
+           "also keeps the selected binary’s compiler cache there. The built-in command "
            "checks output identities and verifies APFS clone identity or byte equality before returning. "
            "The optional edit check adds a direct byte comparison for the built-in mode or a separate Python "
            "launcher invocation with a digest and comparison. Resource measurements stay fixed. "

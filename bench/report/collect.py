@@ -29,6 +29,28 @@ def read(folder, name, lines=False):
     return json.loads(text)
 
 
+def allocator_totals(rows):
+    """Count calls separately from bytes. Neither measures retained memory."""
+    totals = {}
+    for row in rows:
+        policy, engine = row["buffers"], row["engine"]
+        require(policy in ("reuse", "request") and engine in ENGINES, "invalid allocator group")
+        group = totals.setdefault(policy, {}).setdefault(engine, dict(
+            cases=0, setup_calls=0, first_calls=0, first_maps=0, warm_calls=0, warm_bytes=0, warm_ops=0))
+        group["cases"] += 1
+        for name in ("setup", "first", "warm"):
+            sample = row[name]
+            require(all(type(sample.get(field)) is int and sample[field] >= 0 for field in
+                        ("operations", "heap_calls", "requested_bytes", "mmap_calls"))
+                    and (sample["operations"] == 1 if name != "warm" else sample["operations"] > 0),
+                    "invalid allocator counters")
+            group[name + "_calls"] += sample["heap_calls"]
+        group["first_maps"] += row["first"]["mmap_calls"]
+        group["warm_bytes"] += row["warm"]["requested_bytes"]
+        group["warm_ops"] += row["warm"]["operations"]
+    return totals
+
+
 def engine_data(folder):
     start, *rows, end = read(folder, "engines.jsonl", True)
     require(end["type"] == "summary" and start["type"] == "start" and not end["failures"]
@@ -57,6 +79,7 @@ def engine_data(folder):
                                         if row["blood_vs_rust_pct"][key] is not None)
                             for key in ("wall", "cpu", "peak_rss", "p95")}
     heap = {}
+    totals = allocator_totals(allocations["rows"])
     calls = maps = operations = 0
     for row in allocations["rows"]:
         key = "/".join([row["buffers"], row["codec"], str(row["block_bytes"] // 1024), row["mode"]])
@@ -84,7 +107,7 @@ def engine_data(folder):
     warm_counts = {r["warm"]["operations"] for r in allocations["rows"]}
     require(len(warm_counts) == 1, "mismatched allocator test lengths")
     return dict(cases=cases, summary=aggregates, heap=heap, fields=fields, metadata=start,
-                allocations=dict(calls=calls, maps=maps, operations=operations, cases=allocations["cases"],
+                allocations=dict(calls=calls, maps=maps, operations=operations, cases=allocations["cases"], totals=totals,
                                  per_trial=warm_counts.pop()))
 
 
@@ -173,13 +196,15 @@ def projects(runs):
     return report
 
 
-def package_launches(report):
+def package_launches(report, active):
     expected = {"release", "jobs", "config", "target-dir", "CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR",
                 "RUSTC_WRAPPER", "RUSTFLAGS", "RUSTC", "busy", "existing", "checkout", "in-volume",
                 "changed-home", "changed-incremental", "sibling", "redirected", "missing-marker",
                 "wrong-token", "redirected-public", "CARGO_BUILD_RUSTFLAGS", "CARGO_PROFILE_DEV_DEBUG",
-                "redirected-dep-info", "changed-unit"}
-    require(report["verified"] is True and report["automatic_builds"] == 2
+                "redirected-dep-info", "changed-unit", "changed-mode", "extra-compiler-argument"}
+    if active:
+        expected.update({"disabled-incremental", "incremental-child", "redirected-incremental", "replaced-incremental"})
+    require(report["verified"] is True and report["native_incremental"] is active and report["automatic_builds"] == 2
             and set(report["rejections"]) == expected and len(report["rejections"]) == len(expected)
             and len(report["rows"]) == 9, "incomplete direct package checks")
     identities = {}
@@ -264,11 +289,13 @@ def correctness(checks):
         launches, failures = cargo_launches(sample["cargo-edits"], e)
         totals["cargo_launches"] += launches
         totals["cargo_failures"] += failures
-        direct = sample["cargo-edits"]["direct"]
-        require(bool(direct) == (sample["cargo-edits"]["cargo"].split()[1] == "1.100.0"),
-                "incorrect direct package toolchain")
-        if direct:
-            commands, refusals = package_launches(direct)
+        for mode in ("direct", "active"):
+            direct = sample["cargo-edits"][mode]
+            require(bool(direct) == (sample["cargo-edits"]["cargo"].split()[1] == "1.100.0"),
+                    "incorrect direct package toolchain")
+            if not direct:
+                continue
+            commands, refusals = package_launches(direct, mode == "active")
             totals["package_commands"] += commands
             totals["package_refusals"] += refusals
             totals["cargo_failures"] += 1

@@ -11,20 +11,22 @@ from workloads import require
 
 
 class PackageProbe:
-    def __init__(self, args, root, store, env):
+    def __init__(self, args, root, store, env, *, active=False):
         self.root = root
         self.store = store
         self.env = env
-        self.native = root / "direct native"
-        self.project = root / "native unit project"
+        self.active = active
+        name = "active" if active else "direct"
+        self.native = root / (name + " native")
+        self.project = root / (name + " unit project")
         self.src = self.project / "src/main.rs"
         self.src.parent.mkdir(parents=True)
         (self.project / "Cargo.toml").write_text('[package]\nname="demo-app"\nversion="0.0.1"\nedition="2021"\n')
         (self.project / "Cargo.lock").write_text('version = 4\n\n[[package]]\nname = "demo-app"\nversion = "0.0.1"\n')
-        rules = root / "rules.json"
+        rules = root / (name + "-rules.json")
         rule = dict(extension="builds", action="volume", codec="lzbitmap", blockKiB=64, patterns=["rlib"])
         rules.write_text(json.dumps(dict(version=1, rules=[rule])))
-        self.command = [args.cargo, "build", "--offline", "--locked", "--package", "demo-app",
+        self.command = [args.cargo, "rustc" if active else "build", "--offline", "--locked", "--package", "demo-app",
                         "--bin", "demo-app", "--jobs", "2", "--message-format=json"]
         self.direct = [args.tool, "run", store, "--rust-package-dir"]
         self.routed = [args.tool, "run-build", rules, "target/example.rlib", store, "--rust-package-dir"]
@@ -32,10 +34,23 @@ class PackageProbe:
         self.records = []
         self.rejected = []
 
-    def invoke(self, *, native=None, routed=False, extra=(), env=None):
+    def invoke(self, *, native=None, routed=False, extra=(), env=None, change_mode=False):
         prefix = self.routed if routed else self.direct
-        return sp.run([*prefix, native or self.native, "--", *self.command, *extra], cwd=self.project,
+        command = self.command.copy()
+        if change_mode:
+            command[1] = "build" if self.active else "rustc"
+        return sp.run([*prefix, native or self.native, "--", *command, *extra], cwd=self.project,
                       env=env or self.env, capture_output=True)
+
+    def check_incremental(self, native):
+        directory = native / "incremental"
+        if not self.active:
+            require(not os.path.lexists(directory), "unrequested native incremental directory")
+            return
+        graph, = directory.glob("demo_app-*/*/dep-graph.bin")
+        for file in (graph, graph.with_name("query-cache.bin")):
+            require(file == file.resolve(strict=True) and file.stat().st_dev == self.root.stat().st_dev
+                    and file.is_file() and file.stat().st_size > 0, "expected native incremental output")
 
     def build(self, edit, expected, routed):
         if edit:
@@ -57,6 +72,7 @@ class PackageProbe:
                     "failed compile must retain previous executable")
         else:
             unit, = (self.native / "package").glob("*/out/demo_app")
+            self.check_incremental(self.native)
             require(unit.resolve(strict=True) == unit and unit.stat().st_dev == self.root.stat().st_dev
                     and unit.read_bytes() == self.public.read_bytes() and len(artifacts) == 1
                     and artifacts[0]["fresh"] is (edit is None)
@@ -94,7 +110,38 @@ class PackageProbe:
         reject("in-volume", native=self.store / "Volume/other")
         reject("changed-home", env=dict(self.env, CARGO_HOME=str(self.root / "new-home")))
         reject("changed-incremental", env=dict(self.env, CARGO_INCREMENTAL="1"))
-        root, = (self.store / "Volume").glob(".smartdisk-package-*")
+        reject("changed-mode", change_mode=True)
+        reject("extra-compiler-argument", extra=("--", "-Cincremental=" + str(self.root / "forbidden")))
+        require(not os.path.lexists(self.root / "forbidden"), "compiler override ran")
+        if self.active:
+            reject("disabled-incremental", env=dict(self.env, CARGO_INCREMENTAL="0"))
+            folder = self.native / "incremental"
+            child = folder / "redirect"
+            child.symlink_to(self.root)
+            try:
+                reject("incremental-child")
+            finally:
+                child.unlink()
+            original = self.native / "saved"
+            folder.rename(original)
+            try:
+                folder.symlink_to(original)
+                try:
+                    reject("redirected-incremental")
+                finally:
+                    folder.unlink()
+                folder.mkdir(mode=0o700)
+                try:
+                    reject("replaced-incremental")
+                finally:
+                    folder.rmdir()
+            finally:
+                original.rename(folder)
+        root, = [path for path in (self.store / "Volume").glob(".smartdisk-package-*")
+                 if (path / "intermediates/debug/build/demo-app").resolve() == self.native / "package"]
+        if self.active:
+            require(not any((root / "intermediates/debug/incremental").glob("demo_app-*")),
+                    "unexpected second incremental cache")
         packages = root / "intermediates/debug/build"
         link = packages / "demo-app"
         require(link.is_symlink() and link.samefile(self.native / "package"), "unexpected package link")
@@ -139,11 +186,13 @@ class PackageProbe:
                 self.build(edit, expected, routed=True)
             home = Path(self.env["HOME"]) / "Library/Caches"
             home.mkdir(parents=True, exist_ok=True)
+            previous = set(home.glob("SmartDisk-*"))
             for fresh in (False, True):
                 proc = self.invoke(native="auto")
                 if proc.returncode:
                     raise RuntimeError(proc.stderr.decode(errors="replace")[-1500:])
-                auto, = home.glob("SmartDisk-*")
+                auto, = set(home.glob("SmartDisk-*")) - previous
+                self.check_incremental(auto)
                 records = [json.loads(line) for line in proc.stdout.splitlines()]
                 artifact, = [r for r in records if r["reason"] == "compiler-artifact"]
                 require(artifact["fresh"] is fresh and artifact["executable"] == str(auto / "target/debug/demo-app")
@@ -175,4 +224,5 @@ class PackageProbe:
                     saved.rename(item)
 
     def result(self):
-        return dict(verified=True, rows=self.records, rejections=self.rejected, automatic_builds=2)
+        return dict(verified=True, rows=self.records, rejections=self.rejected, automatic_builds=2,
+                    native_incremental=self.active)

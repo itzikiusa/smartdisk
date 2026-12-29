@@ -21,8 +21,9 @@ from paired import PairedBuild, command_schedule, helper_sample, check_log, CODE
 from run import GIB, HERE, remove_verified_scratch, require, tree, check_online
 from feedback import validate
 
-MODES = ("volume", "units", "package", "native-final", "compressed-final")
-HOST_LINK = ("native-final", "units", "package")
+BUILTIN = ("package", "active")
+MODES = ("volume", "units", *BUILTIN, "native-final", "compressed-final")
+HOST_LINK = ("native-final", "units", *BUILTIN)
 
 
 class Command(PairedBuild):
@@ -41,7 +42,7 @@ class Command(PairedBuild):
             key = hashlib.sha256(os.fsencode(self.src)).hexdigest()[:32]
             self.cache = self.root / "cargo" / key
             self.binary = self.cache / "target/debug/ottod"
-            if mode == "package":
+            if mode in BUILTIN:
                 self.prefix = [args.tool, "run", self.store, "--rust-package-dir", self.native, "--"]
                 self.binary = self.native / "target/debug/ottod"
             elif mode != "volume":
@@ -57,7 +58,8 @@ class Command(PairedBuild):
     def invoke(self, action):
         """Only preparation of arguments and interpretation of JSON are outside the clock."""
         parts = self.launcher + [action] if self.launcher else [
-            self.args.cargo, "build", "--offline", "--locked", "--package", "ottod", "--bin", "ottod",
+            self.args.cargo, "rustc" if self.mode == "active" else "build",
+            "--offline", "--locked", "--package", "ottod", "--bin", "ottod",
             "--jobs", str(self.args.jobs), "--message-format=json"]
         if self.mode == "volume" and "DYLD_FALLBACK_LIBRARY_PATH" in self.env:
             # Hardened launchers discard DYLD variables. Restore the isolated toolchain's
@@ -71,7 +73,7 @@ class Command(PairedBuild):
             proc = sp.run(command, cwd=self.src, env=self.env, stdout=sp.PIPE, stderr=log)
             end = time.perf_counter()
             last = resource.getrusage(resource.RUSAGE_CHILDREN)
-            if self.mode == "package" and proc.returncode == 0:
+            if self.mode in BUILTIN and proc.returncode == 0:
                 # Inspect only this invocation's stderr before appending Cargo JSON.
                 # The receipt contains a private target path. Record only its presence.
                 with self.log.open("rb") as diagnostics:
@@ -116,7 +118,7 @@ class Command(PairedBuild):
         return info.st_size
 
     def verify_unit(self):
-        if self.mode == "package":
+        if self.mode in BUILTIN:
             # An independent full comparison after the built-in identity
             # and APFS clone or byte checks have already passed.
             start = time.perf_counter()
@@ -136,6 +138,23 @@ class Command(PairedBuild):
                 and re.fullmatch("[0-9a-f]{64}", receipt["sha256"]), "package comparison failed")
         return clock["seconds"]
 
+    def incremental_files(self):
+        # Independently confirm the two largest compiler files stayed on
+        # the host, and the mounted cache did not retain a second copy.
+        incremental = self.native / "incremental"
+        require(not any((self.cache / "intermediates/debug/incremental").glob("ottod-*")),
+                "found binary's intermediate cache on SmartDisk")
+        directories = list(incremental.glob("ottod-*"))
+        require(len(directories) == 1, "expected a single incremental directory for the binary")
+        graphs = list(directories[0].glob("*/dep-graph.bin"))
+        require(len(graphs) == 1, "expected a single dependency graph")
+        graph = graphs[0]
+        query = graph.with_name("query-cache.bin")
+        for file in (graph, query):
+            require(file.resolve(strict=True) == file and file.is_file() and file.stat().st_size > 0
+                    and file.stat().st_dev == self.work.stat().st_dev, "invalid native compiler files")
+        return graph.stat().st_size + query.stat().st_size
+
     def run_command(self, phase, tag):
         require(shutil.disk_usage(self.work).free >= 32 * GIB, "insufficient scratch space")
         fresh = phase in ("warm", "unchanged")
@@ -152,7 +171,7 @@ class Command(PairedBuild):
         row = dict(clock, fresh=fresh, tag=tag, verified=True)
         if not self.launcher:
             validate(proc.stdout, proc.returncode, fresh)
-            if self.mode == "package":
+            if self.mode in BUILTIN:
                 row["builtin_verified"] = True
                 if phase == "cold":
                     self.cache, = self.root.glob(".smartdisk-package-*")
@@ -160,6 +179,8 @@ class Command(PairedBuild):
                     require(self.cache.stat().st_dev == self.root.stat().st_dev and link.is_symlink()
                             and link.samefile(self.native / "package"), "incorrect package location")
                 row["external_check_s"] = self.verify_unit()
+                if self.mode == "active":
+                    row["incremental_files_bytes"] = self.incremental_files()
         else:
             published = json.loads(proc.stdout)
             require(published["status"] == 0 and published["executable"] == str(self.binary)
@@ -214,7 +235,7 @@ class Command(PairedBuild):
             before[k][f] == after[k][f] for k in before for f in ("files", "logical_bytes", "sha256")),
             "output changed across remount")
         size = self.check(None)
-        if self.mode in ("units", "package"):
+        if self.mode in ("units", *BUILTIN):
             self.verify_unit()
         self.record("reread", verified=True, binary_bytes=size,
                     inventory=after,
@@ -292,6 +313,8 @@ def main():
     args = parser.parse_args()
     if len(set(args.mode)) != len(args.mode) or ("compressed-final" in args.mode) != bool(args.patch):
         parser.error("choose each mode once and supply --patch only with compressed-final")
+    if "active" in args.mode and not args.incremental:
+        parser.error("active requires --incremental")
     if not re.fullmatch("[0-9a-f]{40}", args.revision) or sys.platform != "darwin":
         parser.error("require a pinned commit on macOS")
     if any(args.scratch == x or x in args.scratch.parents for x in (args.repo, args.registry)):

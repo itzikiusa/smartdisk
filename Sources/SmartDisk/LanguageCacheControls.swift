@@ -17,6 +17,7 @@ struct LanguageCachePlan: Equatable {
 
     let profile: String
     let tool: Tool
+    var nativeIncremental = false
     private var selectedScope: Scope?
     var scope: Scope? {
         get {
@@ -65,7 +66,8 @@ struct LanguageCachePlan: Equatable {
         if scope == .package {
             let name = binary.isEmpty ? package : binary
             guard CargoPackageBuild.validName(package), CargoPackageBuild.validName(name) else { return nil }
-            return "\(prefix) \"$(rustup which cargo)\" build --offline --locked --package \(package) --bin \(name) --jobs 4"
+            let action = nativeIncremental ? "rustc" : "build"
+            return "\(prefix) \"$(rustup which cargo)\" \(action) --offline --locked --package \(package) --bin \(name) --jobs 4"
         }
         return "\(prefix) \(tool.command)"
     }
@@ -144,6 +146,18 @@ struct LanguageCacheControls: View {
                         TextField("Same as package", text: $binaryName).accessibilityLabel("Cargo binary")
                     }
                     .textFieldStyle(.roundedBorder)
+                    Toggle("Also keep this binary’s incremental cache on native APFS", isOn: Binding(
+                        get: { plan.nativeIncremental },
+                        set: { enabled in
+                            var updated = plan
+                            updated.nativeIncremental = enabled
+                            choice = updated
+                        }))
+                        .toggleStyle(.checkbox)
+                    if plan.nativeIncremental {
+                        Text("Uses cargo rustc with a separate cache. The first build starts fresh. Both caches stay on disk if you switch.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 if plan.isolatesCargoHome {
                     Label {

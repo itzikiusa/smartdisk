@@ -25,12 +25,12 @@ def workflow():
     design = [("cold", None, 0), *[("unchanged", None, i) for i in range(1, 4)],
               ("edit", "edit-0", 0), ("warm", "edit-0", 0), ("restore", None, 1)]
     schedule = [dict(phase=phase, tag=tag, order=names if phase == "cold"
-                     else [names[(i + d) % len(names)] for d in (0, 1, -1, 2, -2, 3)]) for phase, tag, i in design]
+                     else [names[(i + d) % len(names)] for d in (0, 1, -1, 2, -2, 3, -3)]) for phase, tag, i in design]
     trials = {}
     for name in names:
         mounted = name != "native"
-        wrapped = name not in ("native", "volume", "package")
-        dual = name in ("units", "native-final", "package")
+        wrapped = name not in ("native", "volume", "package", "active")
+        dual = name in ("units", "native-final", "package", "active")
         samples = []
         trials[name] = dict(config=CONFIG.copy() if mounted else None, samples=samples)
         if mounted:
@@ -49,10 +49,12 @@ def workflow():
                 entry["helper"] = dict(checkpoint_seconds=.2, physical_bytes=20, parts_ns=None, metrics=metrics())
             if wrapped:
                 entry.update(cargo_seconds=9, launcher_seconds=10)
-            if name in ("units", "package"):
+            if name in ("units", "package", "active"):
                 entry.update(external_check_s=2)
-                if name == "package":
+                if name in ("package", "active"):
                     entry["builtin_verified"] = True
+                if name == "active":
+                    entry["incremental_files_bytes"] = 20
             elif wrapped:
                 entry.update(included_check_s=.8)
             samples.append(entry)
@@ -121,6 +123,10 @@ class FullCommandTests(unittest.TestCase):
         self.assertEqual(rows["volume"]["ratio"], 5)
         self.assertEqual(rows["units"]["ratio"], 2.5)
         self.assertEqual(rows["package"]["ratio"], 2.5)
+        self.assertEqual(rows["active"]["ratio"], 2.5)
+        self.assertEqual(rows["active"]["incremental_files_bytes"], 20)
+        self.assertTrue(rows["active"]["builtin_verified"])
+        self.assertIn("dependency graph", "\n".join(workflows.markdown(dict(commands=records))))
         self.assertEqual(rows["package"]["helper"]["read_bytes"], 9000000)
         self.assertIn("9–9 MB", "\n".join(workflows.markdown(dict(commands=records))))
         self.assertEqual(rows["units"]["init_s"], .25)
@@ -198,6 +204,10 @@ class FullCommandTests(unittest.TestCase):
         for mode, name, invalid in [
                 ("units", "edit", dict(external_check_s=-.1)), ("volume", "edit", dict(fresh=True)),
                 ("units", "init", dict(seconds=0)), ("package", "warm", dict(builtin_verified=False)),
+                ("active", "cold", dict(incremental_files_bytes=99)),
+                ("active", "warm", dict(incremental_files_bytes=9)),
+                ("active", "edit", dict(incremental_files_bytes=0)),
+                ("package", "edit", dict(incremental_files_bytes=20)),
                 ("volume", "edit", dict(builtin_verified=True)), ("package", "reread", dict(binary_bytes=25)),
                 ("native-final", "warm", dict(binary_bytes=42)), ("volume", "edited", dict(host_bytes=12)),
                 ("units", "reread", dict(files=3)), ("native", "restore", dict(strip="none")),
@@ -212,6 +222,7 @@ class FullCommandTests(unittest.TestCase):
     def test_order_config_and_verification(self):
         for change in [lambda r: r["schedule"][1]["order"].reverse(),
                        lambda r: phase(r, "package", "edit").pop("builtin_verified"),
+                       lambda r: phase(r, "active", "edit").pop("incremental_files_bytes"),
                        lambda r: phase(r, "units", "edited")["inventory"]["native"].update(logical_bytes=71),
                        lambda r: phase(r, "volume", "mount").pop("metrics"),
                        lambda r: phase(r, "volume", "edit")["helper"]["metrics"].pop("read_bytes"),

@@ -16,13 +16,15 @@ public struct CargoPackageBuild: Sendable {
     let rustc: String
     let package: String
     let binary: String
+    let nativeIncremental: Bool
 
-    static let usage = "Use the installed Cargo 1.100.0 bin/cargo with build --offline --locked --package NAME --bin NAME --jobs 4."
+    static let usage = "Use the installed Cargo 1.100.0 bin/cargo with build or rustc, then --offline --locked --package NAME --bin NAME --jobs 4."
 
     public init(command: [String]) throws {
         let invalid = PackageFailure(Self.usage)
         guard command.count >= 10, command[0].hasPrefix("/"), command[0].hasSuffix("/bin/cargo"),
-              command[1] == "build" else { throw invalid }
+              command[1] == "build" || command[1] == "rustc" else { throw invalid }
+        nativeIncremental = command[1] == "rustc"
         var flags: Set<String> = []
         var values: [String: String] = [:]
         var it = command.dropFirst(2).makeIterator()
@@ -80,6 +82,9 @@ public struct CargoPackageBuild: Sendable {
     }
 
     func settings(project: String, environment env: [String: String]) throws -> [String: String] {
+        if nativeIncremental, let value = env["CARGO_INCREMENTAL"], value != "1" {
+            throw PackageFailure("Unset CARGO_INCREMENTAL or use 1 for a native incremental cache.")
+        }
         let conflicts = ["CARGO_BUILD_TARGET", "CARGO_BUILD_TARGET_DIR", "CARGO_BUILD_BUILD_DIR",
                          "CARGO_TARGET_DIR", "CARGO_BUILD_RUSTC", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
                          "CARGO_BUILD_RUSTFLAGS", "CARGO_BUILD_ARTIFACT_DIR", "CARGO_BUILD_DEP_INFO_BASEDIR"]
@@ -127,7 +132,7 @@ public struct CargoPackageBuild: Sendable {
     }
 
     public func withCache(directory: String, project: String, mount: String,
-                          launch: ([String: String]) throws -> Int32) throws -> Int32 {
+                          launch: ([String: String], String?) throws -> Int32) throws -> Int32 {
         let env = ProcessInfo.processInfo.environment
         let config = try settings(project: project, environment: env)
         let cache = try PackageFiles(build: self, directory: directory, project: project, mount: mount,
@@ -137,7 +142,9 @@ public struct CargoPackageBuild: Sendable {
                          "RUSTC": rustc]
             let lib = String(cargo.dropLast("bin/cargo".count)) + "lib"
             if access(lib + "/libLLVM.dylib", R_OK) == 0 { child["DYLD_FALLBACK_LIBRARY_PATH"] = lib }
-            return try launch(child)
+            // Only the final binary receives this path via cargo rustc.
+            // Setting RUSTFLAGS would also move dependency builds.
+            return try launch(child, nativeIncremental ? cache.incremental : nil)
         }
     }
 }

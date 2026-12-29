@@ -20,6 +20,8 @@ Choose one CACHE_OPTION for a language volume or a general builds volume.
   --rust-package-dir auto|/PATH   Keep one Cargo 1.100.0 package and target on native APFS.
 For package placement, use an installed /path/to/bin/cargo after -- with
   build --offline --locked --package NAME --bin NAME --jobs 4
+Use rustc instead of build to keep the binary's incremental cache on native APFS too.
+The helper supplies the compiler option. The two commands use separate caches.
 Use a new native folder or auto for a private folder in ~/Library/Caches.
 Rust home uses a separate Cargo home. It does not inherit global Cargo settings or credentials.
 Without options a general builds volume redirects Cargo output and Go build cache only.

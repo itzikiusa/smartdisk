@@ -82,6 +82,15 @@ Run the command from the same project root on every build. Replace `my-app` with
   build --offline --locked --package my-app --bin my-app --jobs 4
 ```
 
+For repeated edits to the same binary, **Also keep this binary’s incremental cache on native APFS** is an additional choice. It switches the generated command to [Cargo’s single-target `rustc` command](https://doc.rust-lang.org/cargo/commands/cargo-rustc.html). The helper supplies the incremental directory to the final compiler invocation only. The binary’s dependency graph, query cache and incremental object files then live on the host. Other crates retain their own incremental directories on the mounted volume.
+
+```sh
+"$tool" run "$rust_store" --rust-package-dir auto -- "$(rustup which cargo)" \
+  rustc --offline --locked --package my-app --bin my-app --jobs 4
+```
+
+Choose one of the two modes for routine work. Each has its own automatic directory pair. Switching starts a separate build the first time and leaves the earlier cache in place. For a manual path choose a new directory for each mode. Leave `CARGO_INCREMENTAL` unset or set it to `1` for the incremental option. The helper rejects extra compiler flags after the Cargo arguments.
+
 The first run creates two dedicated folders. The helper launches Cargo directly, then flushes the compressed cache. Before it prints the verified native target path on stderr, it checks the folder pairing and output identities. It verifies that the internal and public binaries share an inode or a complete APFS data stream, or compares their contents byte for byte. A failed flush or verification makes the command fail even if Cargo succeeded. An older binary can survive a failed compile. Check the exit code before using a binary.
 
 - **Native APFS** holds the public Cargo target and units with the selected package name. `auto` uses a private per-checkout directory in `~/Library/Caches`. You can instead supply an absolute path to a new directory under a user-owned parent on the same host drive as the store, outside the checkout and store.

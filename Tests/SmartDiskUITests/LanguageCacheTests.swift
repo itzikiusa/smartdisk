@@ -15,11 +15,19 @@ final class LanguageCacheTests: XCTestCase {
                            #"'helper' run '/Store' --rust-package-dir auto -- "$(rustup which cargo)" build --offline --locked --package app-1 --bin app-1 --jobs 4"#)
             XCTAssertEqual(plan.command(helper: "helper", store: "/Store", useRules: true, package: "app", binary: "app_cli"),
                            #"'helper' run-build --saved 'target/example.rlib' --rust-package-dir auto -- "$(rustup which cargo)" build --offline --locked --package app --bin app_cli --jobs 4"#)
+            plan.nativeIncremental = true
+            XCTAssertEqual(plan.command(helper: "helper", store: "/Store", useRules: true, package: "app", binary: "app_cli"),
+                           #"'helper' run-build --saved 'target/example.rlib' --rust-package-dir auto -- "$(rustup which cargo)" rustc --offline --locked --package app --bin app_cli --jobs 4"#)
+            XCTAssertEqual(plan.command(helper: "helper", store: "/Store", useRules: false, package: "app-1"),
+                           #"'helper' run '/Store' --rust-package-dir auto -- "$(rustup which cargo)" rustc --offline --locked --package app-1 --bin app-1 --jobs 4"#)
             XCTAssertNil(plan.command(helper: "helper", store: "/Store", useRules: false))
             for bad in ["-bin", "a b", "$command", "a;ls", "$(echo)", "'quote", "a/b", "x\ny"] {
                 XCTAssertNil(plan.command(helper: "helper", store: "/", useRules: false, package: bad))
                 XCTAssertNil(plan.command(helper: "helper", store: "/", useRules: true, package: "test", binary: bad))
             }
+            plan.scope = .build
+            XCTAssertEqual(plan.command(helper: "helper", store: "/Store", useRules: false),
+                           "'helper' run '/Store' --rust-caches build -- cargo build")
         }
         var go = try XCTUnwrap(LanguageCachePlan(profile: "go"))
         go.scope = .package
