@@ -10,6 +10,7 @@
 #define ENGINE_NAME "Blood"
 #endif
 
+#include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
 #include <compression.h>
 #include <dlfcn.h>
@@ -18,7 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { slots = 8, maximum = 131072 };
+enum { slots = 8, maximum = 131072, digest_bytes = CC_SHA256_DIGEST_LENGTH };
+static const compression_algorithm algorithms[] = {0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP};
 typedef struct {
     uint8_t data[maximum];
     size_t used;
@@ -33,6 +35,7 @@ static Memory disk;
 static uint8_t model[slots * maximum], transfer[slots * maximum], output[slots * maximum + 1];
 static const uint64_t context = 42;
 static uint32_t state = 1;
+static unsigned injected;
 
 // The executable interposes Apple's entry points only in this ABI test.
 // Forward to libcompression, then optionally spoil a successful decode.
@@ -44,6 +47,7 @@ typedef struct {
     unsigned encodes, decodes, inject_at;
     enum Fault fault;
     uintptr_t scratch;
+    size_t forced_encoding;
 } Probe;
 static Probe probe;
 
@@ -59,7 +63,12 @@ size_t compression_encode_buffer(uint8_t *dst, size_t cap, const uint8_t *src, s
         track_scratch(scratch);
         probe.encodes++;
     }
-    return apple_encode(dst, cap, src, n, scratch, codec);
+    size_t encoded = apple_encode(dst, cap, src, n, scratch, codec);
+    if (probe.active && probe.forced_encoding) {
+        assert(cap == disk.size && probe.forced_encoding < cap);
+        return probe.forced_encoding;
+    }
+    return encoded;
 }
 
 size_t compression_decode_buffer(uint8_t *dst, size_t cap, const uint8_t *src, size_t n,
@@ -69,6 +78,7 @@ size_t compression_decode_buffer(uint8_t *dst, size_t cap, const uint8_t *src, s
         track_scratch(scratch);
         assert(cap == disk.size + 1 && decoded == disk.size);
         if (++probe.decodes == probe.inject_at) {
+            injected++;
             switch (probe.fault) {
                 case wrong_byte: dst[decoded - 1] ^= 1; break;
                 case short_decode: return decoded - 1;
@@ -139,10 +149,35 @@ static void compare(uint32_t policy, size_t at, size_t length) {
     assert(output[length] == 0xCC);
 }
 
+// Independently reconstruct the SmartDisk/3 size decision and trailer.
+static void check_record(uint32_t policy, size_t slot) {
+    size_t size = disk.size;
+    const Block *record = &disk.block[slot];
+    const uint8_t *plain = model + slot * size;
+    if (plain[0] == 0 && !memcmp(plain, plain + 1, size - 1)) {
+        assert(record->used == 0);
+        return;
+    }
+    size_t n = policy ? apple_encode(output, size, plain, size, NULL, algorithms[policy]) : 0;
+    if (!n || n + digest_bytes >= size) {
+        assert(record->used == size && !memcmp(record->data, plain, size));
+        return;
+    }
+    assert(record->used == n + digest_bytes);
+    assert(apple_decode(output, size + 1, record->data, n, NULL, algorithms[policy]) == size);
+    assert(!memcmp(output, plain, size));
+    uint8_t digest[digest_bytes];
+    assert(CC_SHA256(plain, (CC_LONG)size, digest) == digest);
+    assert(!memcmp(record->data + n, digest, digest_bytes));
+}
+
 static void update(uint32_t policy, size_t at, size_t length) {
-    ok(engine_write(context, slots * disk.size, disk.size, at, transfer, length, policy));
     memcpy(model + at, transfer, length);
+    ok(engine_write(context, slots * disk.size, disk.size, at, transfer, length, policy));
+    assert(!memcmp(model + at, transfer, length));
     compare(policy, at, length);
+    for (size_t slot = at / disk.size; length && slot * disk.size < at + length; slot++)
+        check_record(policy, slot);
 }
 
 static void roundtrip_guard(uint32_t policy) {
@@ -154,10 +189,22 @@ static void roundtrip_guard(uint32_t policy) {
     compare(policy, 0, 2 * size);
     assert(probe.encodes == 0 && probe.decodes == 2);
 
-    // A partial write decodes the old content first. Corrupt only the
-    // subsequent verification decode and require zero storage callbacks.
     size_t before = disk.puts;
     memset(transfer, 'z', size);
+    // The injected byte error is in the last byte. A one-byte read or
+    // overwrite at the start must still verify the complete old block.
+    for (enum Fault fault = wrong_byte; fault <= failed_decode; fault++) {
+        probe = (Probe){.active = 1, .inject_at = 1, .fault = fault};
+        output[0] = 0xcc;
+        rejected(engine_read(context, capacity, size, 0, output, 1, policy));
+        assert(output[0] == 0xcc && probe.decodes == 1 && !probe.encodes);
+        probe = (Probe){.active = 1, .inject_at = 1, .fault = fault};
+        rejected(engine_write(context, capacity, size, 0, transfer, 1, policy));
+        assert(probe.decodes == 1 && !probe.encodes && disk.puts == before);
+        probe.active = 0;
+        compare(policy, 0, size);
+    }
+    // Now corrupt the verification decode of the newly encoded block.
     for (int partial = 0; partial < 2; partial++) {
         for (enum Fault fault = wrong_byte; fault <= failed_decode; fault++) {
             probe = (Probe){.active = 1, .inject_at = 1u + partial, .fault = fault};
@@ -170,6 +217,59 @@ static void roundtrip_guard(uint32_t policy) {
     }
 }
 
+static void reject_record(uint32_t policy) {
+    size_t size = disk.size, capacity = slots * size, before = disk.puts;
+    memset(output, 0xcc, size + 1);
+    rejected(engine_read(context, capacity, size, 0, output, size, policy));
+    for (size_t i = 0; i <= size; i++) assert(output[i] == 0xcc);
+    rejected(engine_write(context, capacity, size, 0, transfer, 1, policy));
+    assert(disk.puts == before);
+}
+
+static void record_guard(uint32_t policy) {
+    Block *record = &disk.block[0];
+    const size_t size = disk.size;
+    assert(record->used > digest_bytes && record->used < size);
+    const size_t n = record->used - digest_bytes;
+    for (size_t i = 0; i < digest_bytes; i++) {
+        record->data[n+i] ^= 1;
+        reject_record(policy);
+        record->data[n+i] ^= 1;
+    }
+    // A missing trailer or a digest without an encoded prefix is invalid.
+    record->used = n;
+    reject_record(policy);
+    record->used = digest_bytes;
+    reject_record(policy);
+    record->used = n + digest_bytes;
+    compare(policy, 0, size);
+}
+
+static void length_guard(uint32_t policy) {
+    Block *record = &disk.block[0];
+    size_t size = disk.size;
+    memset(transfer, 'v', size + 1);
+    for (size_t length = size - 1; length <= size + 1; length += 2) {
+        size_t n = apple_encode(record->data, size, transfer, length, NULL, algorithms[policy]);
+        assert(n && n + digest_bytes < size);
+        // Even an oversized stream with a checksum matching its first
+        // block must be rejected. The spare byte exposes the excess.
+        assert(CC_SHA256(transfer, (CC_LONG)size, record->data + n));
+        record->used = n + digest_bytes;
+        reject_record(policy);
+    }
+
+    // A compressed stream that ties or loses after the trailer must be
+    // stored as unmodified raw bytes. Neither case needs a decode.
+    for (size_t extra = 0; extra <= 1; extra++) {
+        probe = (Probe){.active = 1, .forced_encoding = size - digest_bytes + extra};
+        ok(engine_write(context, slots * size, size, 0, transfer, size, policy));
+        assert(probe.encodes == 1 && !probe.decodes);
+        assert(record->used == size && !memcmp(record->data, transfer, size));
+        probe.active = 0;
+    }
+}
+
 static void exercise(size_t size, uint32_t policy) {
     memset(&disk, 0, sizeof disk);
     disk.size = size;
@@ -177,19 +277,15 @@ static void exercise(size_t size, uint32_t policy) {
     memset(model, 0, capacity);
     compare(policy, 0, capacity);
     memset(transfer, 'a', capacity);
-    const compression_algorithm algorithms[] = { 0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP };
     size_t before = disk.gets;
     update(policy, 0, capacity);
     assert(disk.gets == before + slots); // only compare() should fetch
     assert(disk.block[0].used > 0);
     assert(policy ? disk.block[0].used < size : disk.block[0].used == size);
 
-    // Verify stored format independently against the public Apple codec.
     if (policy) {
-        assert(compression_decode_buffer(output, size + 1, disk.block[0].data, disk.block[0].used,
-                                         NULL, algorithms[policy]) == size);
-        assert(!memcmp(output, transfer, size));
         roundtrip_guard(policy);
+        record_guard(policy);
     }
 
     // Unaligned update spanning preserved prefix, full interior and preserved suffix.
@@ -242,13 +338,7 @@ static void exercise(size_t size, uint32_t policy) {
     disk.store_error = 0;
     disk.block[0].used = 1;
     rejected(engine_read(context, capacity, size, 0, output, 1, policy));
-    if (policy) {
-        memset(transfer, 'v', size + 1);
-        disk.block[0].used = compression_encode_buffer(disk.block[0].data, size, transfer,
-                                                       size + 1, NULL, algorithms[policy]);
-        assert(disk.block[0].used && disk.block[0].used < size);
-        rejected(engine_read(context, capacity, size, 0, output, 1, policy));
-    }
+    if (policy) length_guard(policy);
 }
 
 // The transport invokes the exported runtime from a native worker thread.
@@ -284,6 +374,8 @@ int main(void) {
         assert(pthread_create(&tid, NULL, worker, &policy) == 0);
         assert(pthread_join(tid, NULL) == 0);
     }
-    puts(ENGINE_NAME " C ABI tests passed (4 policies, 6 block sizes, 3840 randomized writes, 288 injected codec errors).");
+    assert(injected == 576);
+    printf(ENGINE_NAME " C ABI tests passed (4 policies, 6 block sizes, 3840 randomized writes, "
+           "%u injected decoder errors, 1152 digest tamper cases).\n", injected);
     return 0;
 }

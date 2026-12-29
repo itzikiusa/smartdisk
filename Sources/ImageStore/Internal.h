@@ -18,7 +18,10 @@ struct SDImageStore {
     SDImageCounters counters;
     sqlite3_stmt *statements[STATEMENT_COUNT];
     pthread_mutex_t mutex;
-    SDHash header, manifest;
+    SDHash header, manifest, committed;
+    // One bit per logical block, touched only for extents with data. A missing
+    // SQLite row for an allocated slot must never be returned as zero bytes.
+    uint8_t *allocated;
     size_t dirty;
     int host_fd;
     uint64_t reserve;
@@ -28,6 +31,7 @@ struct SDImageStore {
 };
 
 int sdi_sql_error(int rc);
+int sdi_connect_checked(const char *path, sqlite3 **db, int flags);
 int sdi_exec(sqlite3 *db, const char *sql);
 int sdi_finish_batch(SDImageStore *s);
 int sdi_save_manifest(SDImageStore *s);

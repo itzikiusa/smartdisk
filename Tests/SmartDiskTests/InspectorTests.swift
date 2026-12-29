@@ -87,6 +87,12 @@ final class InspectorTests: XCTestCase {
                 XCTAssertLessThanOrEqual(packed.bytes.count, bytes.count)
                 XCTAssertEqual(try packed.codec.decode(packed.bytes, size: bytes.count), bytes)
                 if bytes.count <= 1 { XCTAssertEqual(packed.codec, .raw) }
+                if packed.codec != .raw {
+                    var badChecksum = packed.bytes
+                    badChecksum[badChecksum.endIndex - 1] ^= 1
+                    XCTAssertThrowsError(try packed.codec.decode(badChecksum, size: bytes.count))
+                    XCTAssertThrowsError(try packed.codec.decode(packed.bytes, size: bytes.count - 1))
+                }
             }
         }
     }

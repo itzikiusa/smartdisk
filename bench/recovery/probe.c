@@ -1,0 +1,477 @@
+// Single-process direct-store tests, except for an intentionally terminated writer.
+// run.sh builds and runs this program in a new private temporary directory.
+#include "Internal.h"  // Test-only access to a live transaction for fault injection.
+
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sqlite3.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+static const char *test_name;
+static void fail(const char *condition, const char *source, int line, int error) {
+    fprintf(stderr, "%s: %s:%d %s (code %d)\n", test_name, source, line, condition, error);
+    exit(1);
+}
+#define CHECK(c) do { if (!(c)) fail(#c, __FILE__, __LINE__, errno); } while (0)
+#define OK(c) do { int code_ = (c); if (code_) fail(#c, __FILE__, __LINE__, code_); } while (0)
+
+enum { BLOCK = 16384, CAP = BLOCK * 8 };
+static uint8_t reference[CAP], buffer[CAP], zeros[CAP];
+
+static void read_all(SDImageStore *s) {
+    memset(buffer, 0xee, CAP);
+    OK(sdi_read(s, 0, buffer, CAP));
+    CHECK(!memcmp(buffer, reference, CAP));
+}
+
+static sqlite3 *database(const char *path) {
+    sqlite3 *db = NULL;
+    OK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL));
+    return db;
+}
+
+static void sql(const char *path, const char *statement) {
+    sqlite3 *db = database(path);
+    OK(sqlite3_exec(db, statement, NULL, NULL, NULL));
+    OK(sqlite3_close(db));
+}
+
+static int64_t scalar(const char *path, const char *query) {
+    sqlite3 *db = database(path);
+    sqlite3_stmt *statement = NULL;
+    OK(sqlite3_prepare_v2(db, query, -1, &statement, NULL));
+    CHECK(sqlite3_step(statement) == SQLITE_ROW);
+    int64_t result = sqlite3_column_int64(statement, 0);
+    OK(sqlite3_finalize(statement));
+    OK(sqlite3_close(db));
+    return result;
+}
+
+static void set_pattern(uint8_t *dst, size_t n, uint32_t seed) {
+    for (size_t i = 0; i < n; i++) {
+        seed = 1664525u * seed + 1013904223u;
+        dst[i] = (uint8_t)(seed >> 24);
+    }
+}
+
+// A distinct executable instance avoids passing any live SQLite or Blood state
+// across fork. Both writes must be readable before the termination point.
+static void crash_writer(const char *path) {
+    SDImageStore *s = NULL;
+    OK(sdi_open(path, &s));
+    memset(reference, 0, sizeof(reference));
+    memset(reference, 'x', 3 * BLOCK);
+    set_pattern(reference + 3 * BLOCK, BLOCK, 42);
+    OK(sdi_write(s, 0, reference, 4 * BLOCK));
+    OK(sdi_sync(s));
+    read_all(s);
+    size_t offset = BLOCK - 17;
+    memset(reference + offset, 0, BLOCK * 2);
+    OK(sdi_write(s, offset, zeros, BLOCK * 2));
+    read_all(s);
+    SDImageConfig active;
+    OK(sdi_describe(path, &active));
+    CHECK(active.capacity == CAP && active.block_size == BLOCK);
+    kill(getpid(), SIGKILL);
+    _exit(2);
+}
+
+static void crash_test(const char *program, const char *path, SDImageConfig config) {
+    SDImageStore *s = NULL;
+    OK(sdi_create(path, config, &s));
+    OK(sdi_close(s));
+    char *args[] = { (char *)program, "--writer", (char *)path, NULL };
+    pid_t pid;
+    OK(posix_spawn(&pid, program, NULL, NULL, args, environ));
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+
+    // The first write was synced. The second was deliberately never committed.
+    memset(reference, 0, CAP);
+    memset(reference, 'x', 3 * BLOCK);
+    set_pattern(reference + 3 * BLOCK, BLOCK, 42);
+    OK(sdi_open(path, &s));
+    read_all(s);
+    OK(sdi_verify(s));
+    OK(sdi_close(s));
+    if (config.shared) CHECK(scalar(path, "SELECT count(*) FROM objects") == 2);
+}
+
+static void test_updates(const char *path, SDImageConfig config) {
+    SDImageStore *s = NULL;
+    SDImageConfig observed = {0};
+    OK(sdi_describe(path, &observed));
+    CHECK(observed.shared == config.shared && observed.policy == config.policy &&
+          observed.capacity == CAP && observed.block_size == BLOCK && observed.profile == config.profile);
+    CHECK(sdi_create(path, config, &s) == EEXIST);
+    OK(sdi_open(path, &s));
+    CHECK(sdi_write(s, CAP - 1, zeros, 2) != 0);
+    CHECK(sdi_write(s, UINT64_MAX - 3, zeros, 8) != 0);
+    CHECK(sdi_read(s, CAP, buffer, 1) != 0);
+    CHECK(sdi_read(s, UINT64_MAX, buffer, 17) != 0);
+    OK(sdi_read(s, CAP, NULL, 0));
+    OK(sdi_write(s, CAP, NULL, 0));
+    CHECK(sdi_write(s, CAP, NULL, 1) != 0);
+    read_all(s);
+    // Remove one reference, preserve the others, then replace the final one.
+    OK(sdi_write(s, 0, zeros, BLOCK));
+    memset(reference, 0, BLOCK);
+    OK(sdi_sync(s));
+    if (config.shared) CHECK(scalar(path, "SELECT count(*) FROM objects") == 2);
+    read_all(s);
+    OK(sdi_write(s, BLOCK, zeros, BLOCK * 2));
+    memset(reference + BLOCK, 0, BLOCK * 2);
+    OK(sdi_sync(s));
+    CHECK(scalar(path, "SELECT count(*) FROM blocks") == 1);
+    if (config.shared) CHECK(scalar(path, "SELECT count(*) FROM objects") == 1);
+    OK(sdi_close(s));
+
+    // Offsets deliberately straddle block edges and touch the last valid byte.
+    for (unsigned i = 0; i < 4; i++) {
+        OK(sdi_open(path, &s));
+        read_all(s);
+        for (unsigned j = 0; j < 23; j++) {
+            uint32_t seed = i * 23 + j;
+            size_t n = 1 + (seed * 5227u) % (BLOCK + 83);
+            size_t start = j == 0 ? CAP - n : (seed * 8009u) % (CAP - n);
+            set_pattern(reference + start, n, seed);
+            OK(sdi_write(s, start, reference + start, n));
+            read_all(s);
+        }
+        OK(sdi_sync(s));
+        OK(sdi_verify(s));
+        OK(sdi_close(s));
+    }
+}
+
+static void test_failed_request(const char *path) {
+    // Stop the second block of a multi-block write after the first update is
+    // allowed. ABORT affects only one SQL statement; the store must undo both.
+    sql(path, "CREATE TRIGGER inject_error BEFORE INSERT ON blocks WHEN NEW.slot=1 "
+              "BEGIN SELECT RAISE(ABORT,'injected second-slot error'); END;");
+    SDImageStore *s = NULL;
+    OK(sdi_open(path, &s));
+    read_all(s);
+    memset(buffer, '!', BLOCK * 2);
+    CHECK(sdi_write(s, 0, buffer, BLOCK * 2) != 0);
+    // A failed writer may refuse further operations. Reopening must always
+    // yield the last durable contents and no leaked shared object.
+    (void)sdi_close(s);
+    sql(path, "DROP TRIGGER inject_error;");
+    CHECK(scalar(path, "SELECT count(*) FROM objects o WHERE NOT EXISTS "
+                       "(SELECT 1 FROM blocks b WHERE b.digest=o.digest)") == 0);
+    OK(sdi_open(path, &s));
+    read_all(s);
+    OK(sdi_verify(s));
+    OK(sdi_close(s));
+}
+
+static void test_failed_batch(const char *path) {
+    // A full transaction rollback (also possible on an I/O or disk-full error)
+    // can discard writes from a prior request. A stable ACK must then fail.
+    sql(path, "CREATE TRIGGER undo_batch BEFORE INSERT ON blocks WHEN NEW.slot=1 "
+              "BEGIN SELECT RAISE(ROLLBACK,'injected whole-batch error'); END;");
+    SDImageStore *s = NULL;
+    OK(sdi_open(path, &s));
+    memset(buffer, 'J', BLOCK * 2);
+    OK(sdi_write(s, 3 * BLOCK, buffer, BLOCK));
+    CHECK(sdi_write(s, 0, buffer, BLOCK * 2) != 0);
+    CHECK(sdi_sync(s) != 0);
+    CHECK(sdi_write(s, 3 * BLOCK, buffer, BLOCK) != 0);
+    CHECK(sdi_close(s) != 0);
+    sql(path, "DROP TRIGGER undo_batch;");
+    OK(sdi_open(path, &s));
+    read_all(s);
+    OK(sdi_verify(s));
+    OK(sdi_close(s));
+}
+
+// SQLite may discard a dirty transaction outside the write error path. Make
+// each public operation the first one after that loss. Checking sync first in
+// every case would hide a read of stale data or a write that silently restarted.
+static void test_lost_transaction(const char *path) {
+    for (unsigned first = 0; first < 3; first++) {
+        SDImageStore *s = NULL;
+        OK(sdi_open(path, &s));
+        read_all(s);
+        memset(buffer, 0x9a, BLOCK);
+        OK(sdi_write(s, 0, buffer, BLOCK));
+        CHECK(!sqlite3_get_autocommit(s->db));
+        OK(sqlite3_exec(s->db, "ROLLBACK", NULL, NULL, NULL));
+        CHECK(sqlite3_get_autocommit(s->db));
+        if (first == 0) CHECK(sdi_write(s, BLOCK, buffer, BLOCK) != 0);
+        if (first == 1) CHECK(sdi_read(s, 0, buffer, BLOCK) != 0);
+        if (first == 2) CHECK(sdi_sync(s) != 0);
+        CHECK(sdi_write(s, BLOCK, buffer, BLOCK) != 0);
+        CHECK(sdi_read(s, 0, buffer, BLOCK) != 0);
+        CHECK(sdi_sync(s) != 0);
+        CHECK(sdi_close(s) != 0);
+
+        OK(sdi_open(path, &s));
+        read_all(s);
+        OK(sdi_verify(s));
+        OK(sdi_close(s));
+    }
+}
+
+static void test_slot_index(void) {
+    // Both slots contain the same payload. Moving a mapping changes neither
+    // payload nor content digest. Even the destination slot is a valid address.
+    for (unsigned shared = 0; shared <= 1; shared++) {
+        const char *path = shared ? "slot-shared.sqlite" : "slot-direct.sqlite";
+        test_name = path;
+        SDImageStore *s = NULL;
+        SDImageConfig cfg = {CAP, BLOCK, 1, shared, shared ? 2u : 1u};
+        OK(sdi_create(path, cfg, &s));
+        memset(buffer, 0x63, 2 * BLOCK);
+        OK(sdi_write(s, 0, buffer, 2 * BLOCK));
+        OK(sdi_sync(s));
+        OK(sdi_verify(s));
+        OK(sdi_close(s));
+        CHECK(scalar(path, "SELECT count(*) FROM blocks WHERE slot=7") == 0);
+        sql(path, "UPDATE blocks SET slot=7 WHERE slot=0");
+        CHECK(scalar(path, "SELECT count(*) FROM blocks WHERE slot=7") == 1);
+        // A future implementation may reject the image at open. Otherwise
+        // verify and the direct read must independently catch the bad mapping.
+        if (sdi_open(path, &s) == 0) {
+            CHECK(sdi_verify(s) != 0);
+            (void)sdi_close(s);
+            OK(sdi_open(path, &s));
+            CHECK(sdi_read(s, 7 * BLOCK, buffer, BLOCK) != 0);
+            (void)sdi_close(s);
+        }
+    }
+}
+
+static void test_image_config(void) {
+    const char *path = "config.sqlite";
+    test_name = path;
+    SDImageConfig cfg = {CAP, BLOCK, 1, 0, 1}, observed;
+    SDImageStore *s = NULL;
+    OK(sdi_create(path, cfg, &s));
+    OK(sdi_close(s));
+    // Use otherwise valid values. Range checks alone cannot detect these.
+    const char *changes[] = {
+        "UPDATE image SET capacity=capacity*2",
+        "UPDATE image SET block_size=block_size/2",
+        "UPDATE image SET policy=3",
+        "UPDATE image SET shared=1",
+        "UPDATE image SET profile=2"
+    };
+    for (size_t i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+        test_name = changes[i];
+        sql(path, changes[i]);
+        CHECK(sdi_describe(path, &observed) != 0);
+        CHECK(sdi_open(path, &s) != 0);
+        char reset[192];
+        snprintf(reset, sizeof(reset),
+                 "UPDATE image SET capacity=%u,block_size=%u,policy=1,shared=0,profile=1",
+                 (unsigned)CAP, (unsigned)BLOCK);
+        sql(path, reset);
+        OK(sdi_describe(path, &observed));
+        OK(sdi_open(path, &s));
+        OK(sdi_verify(s));
+        OK(sdi_close(s));
+    }
+}
+
+// A previously allocated slot must never become a successful hole read while
+// the store is open. A partial write must not seal the resulting false zeros.
+static void test_missing_mapping(unsigned shared) {
+    const char *changes[] = {
+        "DELETE FROM blocks WHERE slot=0",
+        "UPDATE blocks SET seal=zeroblob(32) WHERE slot=0",
+        "UPDATE blocks SET digest=zeroblob(32) WHERE slot=0"
+    };
+    for (size_t i = 0; i < sizeof changes / sizeof *changes; i++) {
+        char path[64];
+        snprintf(path, sizeof path, "lost-%u-%zu.sqlite", shared, i);
+        test_name = path;
+        SDImageStore *s = NULL;
+        SDImageConfig cfg = {CAP, BLOCK, 3, shared, shared ? 2u : 1u};
+        OK(sdi_create(path, cfg, &s));
+        memset(reference, 'Q', 2 * BLOCK);
+        OK(sdi_write(s, 0, reference, 2 * BLOCK));
+        OK(sdi_sync(s));
+        // Corrupt one of two equal records. The shared object still exists.
+        OK(sqlite3_exec(s->db, changes[i], NULL, NULL, NULL));
+        CHECK(sdi_read(s, 0, buffer, BLOCK) != 0);
+        CHECK(sdi_write(s, 0, "p", 1) != 0);
+        CHECK(sdi_write(s, 0, reference, BLOCK) != 0);
+        CHECK(sdi_verify(s) != 0);
+        (void)sdi_close(s);
+        CHECK(sdi_open(path, &s) != 0);
+    }
+}
+
+static void test_reserve(const char *path) {
+    SDImageStore *s = NULL;
+    OK(sdi_open(path, &s));
+    uint64_t reserve = s->reserve;
+    s->reserve = UINT64_MAX;
+    CHECK(sdi_write(s, 5, "x", 1) == ENOSPC);
+    CHECK(sqlite3_get_autocommit(s->db));
+    CHECK(sdi_counters(s).errors == 1);
+    CHECK(sdi_counters(s).last_error == ENOSPC && !sdi_counters(s).fatal_error);
+    read_all(s);
+    s->reserve = reserve;
+    OK(sdi_write(s, 5, reference + 5, 1));
+    OK(sdi_sync(s));
+    read_all(s);
+    OK(sdi_verify(s));
+    OK(sdi_close(s));
+}
+
+static void test_corruption(const char *path, bool shared) {
+    // Modify the payload with SQLite so SQLite itself still sees a valid B-tree.
+    sql(path, shared ? "UPDATE objects SET payload=zeroblob(length(payload))"
+                     : "UPDATE blocks SET payload=zeroblob(length(payload))");
+    SDImageStore *s = NULL;
+    if (sdi_open(path, &s) == 0) {
+        CHECK(sdi_read(s, 0, buffer, CAP) != 0);
+        CHECK(sdi_verify(s) != 0);
+        // A complete replacement must repair a damaged record or refuse the
+        // write. Silently acknowledging a stale digest would lose the repair.
+        if (sdi_write(s, 0, reference, CAP) == 0 && sdi_sync(s) == 0) {
+            OK(sdi_read(s, 0, buffer, CAP));
+            CHECK(!memcmp(buffer, reference, CAP));
+            OK(sdi_verify(s));
+        }
+        (void)sdi_close(s);
+    }
+}
+
+static void recovery(const char *program) {
+    for (unsigned shared = 0; shared <= 1; shared++) {
+        for (unsigned policy = 0; policy <= 3; policy++) {
+            char path[64];
+            snprintf(path, sizeof(path), "recovery-%u-%u.sqlite", shared, policy);
+            test_name = path;
+            SDImageConfig config = {CAP, BLOCK, policy, shared, shared ? 2u : 1u};
+            crash_test(program, path, config);
+            test_updates(path, config);
+            test_failed_request(path);
+            test_failed_batch(path);
+            test_lost_transaction(path);
+            test_reserve(path);
+            test_corruption(path, shared != 0);
+            fprintf(stderr, "Passed recovery, rollback, updates and corruption: shared=%u policy=%u\n", shared, policy);
+        }
+    }
+    test_name = "invalid configuration";
+    SDImageStore *s = NULL;
+    SDImageConfig config = {CAP - 1, BLOCK, 1, 1, 2};
+    CHECK(sdi_create("invalid.sqlite", config, &s) != 0);
+    CHECK(access("invalid.sqlite", F_OK) < 0 && errno == ENOENT);
+}
+
+// Force a real short journal write without consuming free disk or touching the
+// parent process's limits. The previous committed checkpoint must still open.
+static void capped_writer(void) {
+    SDImageStore *s = NULL;
+    SDImageConfig config = {CAP, BLOCK, 1, 1, 2};
+    OK(sdi_create("capped.sqlite", config, &s));
+    set_pattern(reference, CAP, 25);
+    OK(sdi_write(s, 0, reference, CAP));
+    OK(sdi_checkpoint(s));
+    set_pattern(buffer, CAP, 87);
+    OK(sdi_write(s, 0, buffer, CAP));
+
+    struct rlimit previous;
+    OK(getrlimit(RLIMIT_FSIZE, &previous));
+    struct rlimit limited = previous;
+    limited.rlim_cur = 8192;
+    CHECK(signal(SIGXFSZ, SIG_IGN) != SIG_ERR);
+    OK(setrlimit(RLIMIT_FSIZE, &limited));
+    int error = sdi_sync(s);
+    OK(setrlimit(RLIMIT_FSIZE, &previous));
+    CHECK(error == EIO || error == ENOSPC || error == EFBIG);
+    CHECK(sdi_counters(s).fatal_error == error && sdi_counters(s).last_error == error);
+    // Restoring space cannot make this previously failed transaction durable.
+    CHECK(sdi_sync(s) != 0);
+    CHECK(sdi_write(s, 0, reference, BLOCK) != 0);
+    CHECK(sdi_close(s) != 0);
+}
+
+static void failed_sync(const char *program) {
+    test_name = "capped journal";
+    char *args[] = { (char *)program, "--capped", NULL };
+    pid_t pid;
+    OK(posix_spawn(&pid, program, NULL, NULL, args, environ));
+    int status;
+    CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    SDImageStore *s = NULL;
+    OK(sdi_open("capped.sqlite", &s));
+    set_pattern(reference, CAP, 25);
+    read_all(s);
+    OK(sdi_verify(s));
+    OK(sdi_close(s));
+    fprintf(stderr, "Passed recovery after a capped WAL commit.\n");
+}
+
+static void sparse_import(void) {
+    test_name = "sparse seed";
+    SDImageConfig cfg = {512 * 1024 * 1024, BLOCK, 1, 1, 2};
+    int fd = open("seed.raw", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    CHECK(fd >= 0 && ftruncate(fd, (off_t)cfg.capacity) == 0);
+    set_pattern(reference, BLOCK, 192);
+    CHECK(pwrite(fd, reference, BLOCK, 0) == BLOCK);
+    CHECK(pwrite(fd, reference + 1, 621, (off_t)cfg.capacity - 621) == 621);
+    OK(close(fd));
+    SDImageStore *s = NULL;
+    OK(sdi_create("sparse.sqlite", cfg, &s));
+    OK(sdi_import_seed(s, "seed.raw"));
+    CHECK(sdi_import_seed(s, "seed.raw") != 0);
+    OK(sdi_close(s));
+    OK(sdi_open("sparse.sqlite", &s));
+    OK(sdi_read(s, 0, buffer, BLOCK));
+    CHECK(!memcmp(buffer, reference, BLOCK));
+    OK(sdi_read(s, cfg.capacity / 2, buffer, BLOCK));
+    CHECK(!memcmp(buffer, zeros, BLOCK));
+    OK(sdi_read(s, cfg.capacity - BLOCK, buffer, BLOCK));
+    CHECK(!memcmp(buffer, zeros, BLOCK - 621));
+    CHECK(!memcmp(buffer + BLOCK - 621, reference + 1, 621));
+    OK(sdi_verify(s));
+    OK(sdi_close(s));
+    CHECK(scalar("sparse.sqlite", "SELECT count(*) FROM blocks") == 2);
+}
+#include "measure.inc"
+
+int main(int argc, char **argv) {
+    test_name = "writer";
+    if (argc == 2 && !strcmp(argv[1], "--capped")) {
+        capped_writer();
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--writer")) {
+        // Child arguments name only disposable files in the current work directory.
+        CHECK(strlen(argv[2]) == strlen("recovery-0-0.sqlite"));
+        CHECK(!strncmp(argv[2], "recovery-", 9) && strchr("01", argv[2][9]) &&
+              argv[2][10] == '-' && strchr("0123", argv[2][11]) && !strcmp(argv[2] + 12, ".sqlite"));
+        crash_writer(argv[2]);
+        return 2;
+    }
+    CHECK(argc == 1 || (argc == 2 && !strcmp(argv[1], "--benchmark")));
+    failed_sync(argv[0]);
+    recovery(argv[0]);
+    sparse_import();
+    test_slot_index();
+    test_image_config();
+    for (unsigned shared = 0; shared <= 1; shared++) test_missing_mapping(shared);
+    fprintf(stderr, "All direct-store recovery checks passed.\n");
+    if (argc == 2) benchmark();
+    return 0;
+}

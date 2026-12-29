@@ -1,7 +1,9 @@
 // In-memory codec microbenchmark. The host here supplies only memcpy callbacks.
 // No measurements in this executable include SQLite, the transport, APFS or I/O.
 #include "smartblocks.h"
+#include <CommonCrypto/CommonDigest.h>
 #include <assert.h>
+#include <compression.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,13 +49,39 @@ static size_t page_at(size_t i) {
     return ((i * 107 + 17) % (capacity / page)) * page;
 }
 
+// Validate the final SmartDisk/3 payload footprint outside timed loops.
+static size_t verify_records(uint32_t policy, size_t *digest_bytes) {
+    const compression_algorithm algorithms[] = {0, COMPRESSION_LZ4, COMPRESSION_LZFSE, COMPRESSION_LZBITMAP};
+    size_t bytes = 0;
+    *digest_bytes = 0;
+    for (size_t at = 0; at < capacity; at += block) {
+        size_t count = lengths[at / block];
+        bytes += count;
+        if (!count) {
+            assert(!input[at] && !memcmp(input + at, input + at + 1, block - 1));
+        } else if (count == block) {
+            assert(!memcmp(input + at, saved + at, block));
+        } else {
+            uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+            assert(policy && count > sizeof digest && count < block);
+            size_t n = count - sizeof digest;
+            assert(compression_decode_buffer(output, block + 1, saved + at, n, NULL, algorithms[policy]) == block);
+            assert(!memcmp(input + at, output, block));
+            assert(CC_SHA256(input + at, (CC_LONG)block, digest));
+            assert(!memcmp(saved + at + n, digest, sizeof digest));
+            *digest_bytes += sizeof digest;
+        }
+    }
+    return bytes;
+}
+
 static void run(uint32_t policy) {
     const char *names[] = {"raw", "lz4", "lzfse", "lzbitmap"};
     write_all(policy);
     read_all(policy);
     assert(!memcmp(input, output, capacity));
-    size_t bytes = 0;
-    for (size_t i = 0; i < capacity / block; i++) bytes += lengths[i];
+    size_t digest_bytes;
+    size_t bytes = verify_records(policy, &digest_bytes);
     for (int round = 0; round < samples; round++) {
         double start = seconds();
         write_all(policy);
@@ -74,8 +102,8 @@ static void run(uint32_t policy) {
         for (size_t i = 0; i < edits; i++) input[page_at(i)] ^= 1;
 
         printf("{\"codec\":\"%s\",\"block_bytes\":%zu,\"round\":%d,\"source_bytes\":%zu,"
-               "\"payload_bytes\":%zu,\"write_MB_s\":%.2f,\"read_MB_s\":%.2f,\"edit_4KiB_us\":%.3f}\n",
-               names[policy], block, round + 1, capacity, bytes, capacity / (written - start) / 1e6,
+               "\"payload_bytes\":%zu,\"digest_bytes\":%zu,\"write_MB_s\":%.2f,\"read_MB_s\":%.2f,\"edit_4KiB_us\":%.3f}\n",
+               names[policy], block, round + 1, capacity, bytes, digest_bytes, capacity / (written - start) / 1e6,
                capacity / (read - written) / 1e6, (changed - changing) * 1e6 / edits);
     }
 }

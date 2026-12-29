@@ -15,7 +15,7 @@ typedef struct {
 
 static inline int sd_buffers_create(SDImageBuffers *b, size_t size, uint32_t policy) {
     if (!b || size < 4096 || size > 131072 || (size & (size - 1)) || policy > 3) return EINVAL;
-    size_t need = 16;
+    size_t need = policy ? 32 : 16;
     if (policy) {
         compression_algorithm algorithm = policy == 1 ? COMPRESSION_LZ4 :
             policy == 2 ? COMPRESSION_LZFSE : COMPRESSION_LZBITMAP;

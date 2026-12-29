@@ -38,7 +38,7 @@ int sd_prepare_shutdown(void) {
 }
 
 static const char marker[] = ".needs-verification";
-static const char marker_text[] = "SmartDisk/2 pending verification\n";
+static const char marker_text[] = "SmartDisk/3 pending verification\n";
 
 int sd_recovery_state(void) {
     int fd = open(marker, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);

@@ -155,7 +155,7 @@ fn reject_bad_geometry_before_touching_the_store() {
 #[test]
 fn reject_invalid_records_before_partial_update() {
     let mut store = Store::default();
-    for malformed in [vec![3], vec![1; SIZE + 1]] {
+    for malformed in [vec![3], vec![0; 32], vec![1; SIZE + 1]] {
         store.slots[0] = malformed.clone();
         for policy in 0..=3 {
             assert_eq!(store.write(policy, 0, &[9]), 0);
@@ -256,4 +256,38 @@ fn scratch_validation_rejects_aliases_and_insufficient_capacity() {
     assert!(!buffers.valid(io, SIZE, 16, true));
     buffers.plain.1 -= 1;
     assert!(!buffers.valid(io, SIZE, 16, false));
+}
+
+#[test]
+fn check_original_block_before_returning_or_editing_a_decoded_record() {
+    // Python hashlib.sha256(b'a' * 4096).digest(), independent of the engine.
+    let expected_digest: [u8; 32] = [
+        0xc9, 0x3e, 0xee, 0x2d, 0x0d, 0xb0, 0x2f, 0x10, 0xac, 0xc7, 0x46, 0x0d, 0x95, 0x76, 0xe1,
+        0x22, 0xdc, 0xf8, 0xcd, 0x53, 0xc4, 0xbf, 0x8d, 0xfc, 0xae, 0x1b, 0x3e, 0x74, 0xeb, 0xcf,
+        0xff, 0x5a,
+    ];
+    for policy in 1..=3 {
+        let mut store = Store::default();
+        assert_eq!(store.write(policy, 0, &[b'a'; SIZE]), 1);
+        let n = store.slots[0].len();
+        assert!((33..SIZE).contains(&n));
+        assert_eq!(store.slots[0][n - 32..], expected_digest);
+        for (index, _) in expected_digest.iter().enumerate() {
+            let i = n - 32 + index;
+            store.slots[0][i] ^= 1;
+            let mut destination = [0xcc; 7];
+            assert_eq!(store.read(policy, 13, &mut destination), 0);
+            assert_eq!(destination, [0xcc; 7]);
+            assert_eq!(store.write(policy, 18, &[1]), 0);
+            assert_eq!(store.writes, 1);
+            store.slots[0][i] ^= 1;
+        }
+        // Keep a valid full-length stream but append a different block's digest.
+        assert_eq!(store.write(policy, 0, &[b'b'; SIZE]), 1);
+        let start = store.slots[0].len() - 32;
+        store.slots[0][start..].copy_from_slice(&expected_digest);
+        assert_eq!(store.read(policy, 0, &mut [0; SIZE]), 0);
+        assert_eq!(store.write(policy, 0, &[1]), 0);
+        assert_eq!(store.writes, 2);
+    }
 }

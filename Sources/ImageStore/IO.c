@@ -20,8 +20,16 @@ SDImageCounters sdi_counters(SDImageStore *s) {
     if (!s) return (SDImageCounters){0};
     pthread_mutex_lock(&s->mutex);
     SDImageCounters result = s->counters;
+    result.fatal_error = s->fatal;
     pthread_mutex_unlock(&s->mutex);
     return result;
+}
+
+// Keep an error visible to the owner after the OS retries the operation.
+// A subsequent successful flush cannot prove that a failed write was retried.
+static void note_error(SDImageStore *s, int error) {
+    s->counters.errors++;
+    s->counters.last_error = error;
 }
 
 // SQLite can roll a transaction back implicitly, even on a read or on
@@ -42,6 +50,7 @@ int sdi_finish_batch(SDImageStore *s) {
     if (!error) error = sdi_exec(s->db, "COMMIT");
     if (error) return s->fatal = error;
     if (s->dirty) s->counters.commits++;
+    s->committed = s->manifest;
     s->dirty = 0;
     return 0;
 }
@@ -52,7 +61,7 @@ int sdi_sync(void *context) {
     pthread_mutex_lock(&s->mutex);
     int error = sdi_finish_batch(s);
     s->counters.syncs++;
-    if (error) s->counters.errors++;
+    if (error) note_error(s, error);
     pthread_mutex_unlock(&s->mutex);
     return error;
 }
@@ -62,6 +71,7 @@ int sdi_checkpoint(SDImageStore *s) {
     pthread_mutex_lock(&s->mutex);
     int error = sdi_finish_batch(s);
     if (!error) error = sdi_sql_error(sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL));
+    if (error && error != EBUSY) note_error(s, error);
     pthread_mutex_unlock(&s->mutex);
     return error;
 }
@@ -87,7 +97,7 @@ int sdi_read(void *context, uint64_t offset, void *dst, size_t length) {
     pthread_mutex_lock(&s->mutex);
     int error = sdi_read_locked(s, offset, dst, length);
     s->counters.reads++;
-    if (error) s->counters.errors++;
+    if (error) note_error(s, error);
     else s->counters.read_bytes += length;
     pthread_mutex_unlock(&s->mutex);
     return error;
@@ -105,12 +115,25 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
         error = sdi_exec(s->db, "BEGIN IMMEDIATE");
         if (error) return error;
     }
+    // All mounted requests fit this undo buffer, including both boundary
+    // blocks. Larger direct API requests require one bit per touched slot.
+    size_t first = offset / s->config.block_size / 8;
+    size_t bytes = (offset + length - 1) / s->config.block_size / 8 - first + 1;
+    uint8_t local[64];
+    uint8_t *before = bytes <= sizeof local ? local : malloc(bytes);
+    if (!before) return ENOMEM;
     error = sdi_exec(s->db, "SAVEPOINT request");
-    if (error) return batch_state(s, error);
+    if (error) {
+        if (before != local) free(before);
+        return batch_state(s, error);
+    }
+    memcpy(before, s->allocated + first, bytes);
     SDHash previous = s->manifest;
     s->callback_error = 0;
     int ok = sd_buffered_write(&s->buffers, (uintptr_t)s, s->config.capacity, s->config.block_size,
                                offset, src, length, s->config.policy);
+    if (ok != 1) memcpy(s->allocated + first, before, bytes);
+    if (before != local) free(before);
     if (ok != 1) {
         s->manifest = previous;
         error = s->callback_error ? s->callback_error : EIO;
@@ -131,7 +154,7 @@ int sdi_write(void *context, uint64_t offset, const void *src, size_t length) {
     pthread_mutex_lock(&s->mutex);
     int error = write_locked(s, offset, src, length);
     s->counters.writes++;
-    if (error) s->counters.errors++;
+    if (error) note_error(s, error);
     else s->counters.written_bytes += length;
     pthread_mutex_unlock(&s->mutex);
     return error;

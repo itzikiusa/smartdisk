@@ -17,6 +17,7 @@ typedef struct {
 
 typedef struct {
     uint64_t reads, writes, read_bytes, written_bytes, syncs, commits, errors;
+    int32_t last_error, fatal_error;
 } SDImageCounters;
 const char *sdi_engine(void);
 const char *sdi_revision(void);

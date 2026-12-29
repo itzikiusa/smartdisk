@@ -1,5 +1,5 @@
 //! Stateless SmartDisk block engine. The C host owns transaction boundaries,
-//! storage, checksums and the lifetime of each opaque context.
+//! storage, stored-record checksums and the lifetime of each opaque context.
 
 use std::{ffi::c_void, mem::MaybeUninit, panic::catch_unwind, slice};
 
@@ -12,6 +12,22 @@ use tests::{sd_fetch_block, sd_store_block};
 unsafe extern "C" {
     fn sd_fetch_block(context: u64, slot: u64, dst: *mut u8, size: usize) -> i32;
     fn sd_store_block(context: u64, slot: u64, src: *const u8, length: usize) -> i32;
+}
+
+const DIGEST_BYTES: usize = 32;
+
+unsafe extern "C" {
+    #[link_name = "CC_SHA256"]
+    fn cc_sha256(input: *const c_void, count: u32, output: *mut u8) -> *mut u8;
+}
+
+fn block_digest(block: &[u8]) -> Option<[u8; DIGEST_BYTES]> {
+    let mut digest = [0; DIGEST_BYTES];
+    let length = u32::try_from(block.len()).ok()?;
+    // SAFETY: CommonCrypto reads the supplied length synchronously and
+    // writes exactly CC_SHA256_DIGEST_LENGTH bytes to the stack buffer.
+    let result = unsafe { cc_sha256(block.as_ptr().cast(), length, digest.as_mut_ptr()) };
+    (result == digest.as_mut_ptr()).then_some(digest)
 }
 
 #[link(name = "compression")]
@@ -61,7 +77,7 @@ fn scratch_bytes(codec: u32, writing: bool) -> usize {
     // SAFETY: Only SDK algorithms selected by algorithm() reach this path.
     // Apple permits serial reuse of the same space for encoding and decoding.
     unsafe {
-        let size = compression_decode_scratch_buffer_size(codec).max(16);
+        let size = compression_decode_scratch_buffer_size(codec).max(DIGEST_BYTES);
         if writing {
             size.max(compression_encode_scratch_buffer_size(codec))
         } else {
@@ -89,8 +105,18 @@ impl Blocks<'_> {
             plain.fill(0);
         } else if payload.len() == size {
             plain[..size].copy_from_slice(payload);
-        } else if self.codec == 0 || !decode(self.codec, self.scratch, payload, plain) {
-            return None;
+        } else {
+            // SmartDisk/3 checks the decoded bytes against the original
+            // block before exposing a read or merging a partial overwrite.
+            if self.codec == 0 || payload.len() <= DIGEST_BYTES {
+                return None;
+            }
+            let (encoded, expected) = payload.split_at(payload.len() - DIGEST_BYTES);
+            if !decode(self.codec, self.scratch, encoded, plain)
+                || block_digest(&plain[..size])?.as_slice() != expected
+            {
+                return None;
+            }
         }
         Some(())
     }
@@ -112,13 +138,16 @@ impl Blocks<'_> {
                     self.codec,
                 )
             };
-            if n > 0 && n < data.len() {
-                payload = &self.packed[..n];
-                if !decode(self.codec, self.scratch, payload, self.check)
+            // Every block has at least 4096 bytes. Reserve room for the
+            // digest and keep full-length records unambiguously raw.
+            if n > 0 && n < data.len() - DIGEST_BYTES {
+                if !decode(self.codec, self.scratch, &self.packed[..n], self.check)
                     || self.check[..data.len()] != *data
                 {
                     return None;
                 }
+                self.packed[n..n + DIGEST_BYTES].copy_from_slice(&block_digest(data)?);
+                payload = &self.packed[..n + DIGEST_BYTES];
             }
         }
         // SAFETY: The host borrows the bytes only for this call.
