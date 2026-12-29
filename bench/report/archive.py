@@ -139,6 +139,9 @@ def package(args, destination):
     if args.performance:
         import performance
         files["performance.json"] = performance.package(args.runs, args.performance)
+    if args.go_tools:
+        require(re.fullmatch(r"[a-zA-Z0-9_-]+\.json", args.go_tools), "expected Go toolchain filename")
+        files["gotools.json"] = read(args.runs, args.go_tools)
     if args.live:
         require(len(set(args.live)) == len(args.live) and
                 all(re.fullmatch(r"[a-zA-Z0-9_-]+\.json", name) for name in args.live),
@@ -172,6 +175,7 @@ def main():
     parser.add_argument("--unshared", default="unshared.json")
     parser.add_argument("--data", default="data.json")
     parser.add_argument("--performance", help="optimization run plan filename under --runs")
+    parser.add_argument("--go-tools", help="Go toolchain cache experiment under --runs")
     parser.add_argument("--replay", help="mounted codec regression evidence filename under --runs")
     parser.add_argument("--live", action="append", help="verified live read trial filename under --runs")
     args = parser.parse_args()

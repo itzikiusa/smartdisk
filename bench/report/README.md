@@ -1,5 +1,7 @@
 # Read and reproduce a SmartDisk comparison
 
+To include the [installed Go toolchain experiment](../real/GO.md), save its result as `go-tools.json` under the runs folder and add `--go-tools go-tools.json` to the archive command. In **Daily use**, select the first build, a cache hit or a hit after readback. Go module files and personal cache contents are outside this compiler trial.
+
 Render the validated measurements locally. The HTML works offline with JavaScript enabled. It contains the charts, controls and summarized numbers in one file. These commands run no builds, mount no images, and require only Python 3 with its standard library.
 
 ```sh

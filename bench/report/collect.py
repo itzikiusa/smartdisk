@@ -619,6 +619,12 @@ def collect(folder):
     result["sharing"] = sharing.collect(
         {e: suite[e]["languages"] for e in ENGINES}, trials, read(folder, "builds.json"),
         read(folder, "corpus.json"), read(folder, "scale.json"), archives, read(folder, "unshared.json"))
+    if (folder / "gotools.json.gz").exists():
+        import go_tools
+        record = read(folder, "gotools.json")
+        require(record["os"] == result["metadata"]["macos"] and record["machine"] == result["metadata"]["machine"],
+                "Go toolchain trials from a different OS or architecture")
+        result["go_tools"] = go_tools.collect(record, archives)
     if (folder / "performance.json.gz").exists():
         import performance
         result["performance"] = performance.collect(

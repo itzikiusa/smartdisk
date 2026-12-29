@@ -1,6 +1,6 @@
 # Local project check
 
-For end-to-end timings, see [whole commands](COMMANDS.md). For compiler-only comparisons, see [paired builds](PAIRED.md). For cumulative storage across checkouts, see [independent builds](WORKTREES.md).
+For end-to-end Rust timings, see [whole commands](COMMANDS.md). For compiler-only comparisons, see [paired builds](PAIRED.md). For cumulative storage across checkouts, see [independent builds](WORKTREES.md). For a fresh Go build cache, see the [installed Go toolchain experiment](GO.md).
 
 Use an existing trusted Otto checkout, an installed Rust toolchain and an offline Cargo registry containing all locked crates. The benchmark archives the specified commit into a new private directory. It builds and runs project code, including build scripts. Run only on an Apple Silicon Mac with at least 50 GiB free on a local APFS scratch drive. The registry is copied with APFS cloning. The project and registry stay at their original paths.
 

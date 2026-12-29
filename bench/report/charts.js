@@ -91,6 +91,26 @@ function placement() {
   const sample = data.workloads[val('task')];
   return sides.map(k => sample[k].stages ? sample[k].stages[val('stage')] : sample[k]);
 }
+function goTools(sample) {
+  el('go-tools').hidden = false;
+  el('go-method').textContent = `Built the standard library, Go driver, formatter, compiler and linker from ${sample.version} with ${sample.jobs} jobs in ${sample.rounds} rounds. Each cache started empty. Compressed builds ran through the Go extension. Native builds ran directly. All cache files matched after reopening. Cache hits recompiled zero packages. The reopened hit follows a full readback. Time changes compare matched rounds. Host space includes the full store before eject.`;
+  table('go-cost', ['Cache','Command CPU','Helper CPU','Helper peak RSS'], sides.map(side => {
+    const c = sample.cases[side];
+    return [side, duration(c.command_cpu), side === 'native' ? '—' : duration(c.helper_cpu),
+      side === 'native' ? '—' : ram(c.rss)];
+  }));
+  function update() {
+    const phase = val('go-phase');
+    table('go-times', ['Cache','Wait','vs native','Within 5%','Files','Host space','Gain'], sides.map(side => {
+      const c = sample.cases[side];
+      return [side, duration(c[phase]), side === 'native' ? '—' : pct(c[phase + '_pct']),
+        side === 'native' ? '—' : c[phase + '_within'] + '/' + sample.rounds,
+        count(c.files), amount(c.host), format(c.ratio, 2) + '×'];
+    }));
+  }
+  el('go-phase').addEventListener('change', update);
+  update();
+}
 function projection() {
   const sizes = placement();
   const capacity = el('capacity');
@@ -351,6 +371,7 @@ el('capacity').addEventListener('input', projection);
 el('probe').addEventListener('change', probe);
 for (const id of ['buffers','codec','block','payload','operation']) el(id).addEventListener('change', engine);
 selectTask();
+if (data.go_tools) goTools(data.go_tools);
 renderDensity(data);
 renderTypeSweep(data);
 renderMix(data);

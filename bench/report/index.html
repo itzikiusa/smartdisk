@@ -62,6 +62,23 @@
       <div id="lifecycle"></div>
       <p id="variation"></p>
     </details>
+    <section id="go-tools" hidden>
+      <div class="heading">
+        <h2>Go standard library and tools</h2>
+        <label>Build<select id="go-phase">
+          <option value="cold">First build</option>
+          <option value="warm">Cache hit</option>
+          <option value="reopened">Hit after readback</option>
+        </select></label>
+      </div>
+      <div id="go-times" aria-live="polite"></div>
+      <p id="go-method" class="note"></p>
+      <details>
+        <summary>CPU and memory on the first build</summary>
+        <div id="go-cost"></div>
+        <p>Command CPU includes child processes. The helper also covers the checkpoint after the first build. Peak RSS is the helper’s high-water mark at that checkpoint.</p>
+      </details>
+    </section>
     <div id="live-read"></div>
     <div class="projection">
       <div>

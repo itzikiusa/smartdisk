@@ -116,6 +116,9 @@ def markdown(data):
            'and a common Go cache. Here the rebuild time includes saving the edit. '
            '[Source, log and database workloads](../bench/data/) use generated data '
            'and time operations separately from the final verification.\n')
+    if "go_tools" in data:
+        import go_tools
+        yield from go_tools.markdown(data["go_tools"])
     yield from experiments_markdown(data)
     yield from density_markdown(data)
     if "live_read" in data:
