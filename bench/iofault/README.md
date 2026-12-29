@@ -20,6 +20,21 @@ SMARTDISK_ENGINE=rust python3 -B bench/iofault/run.py --extended
 Skip the build step for a current static library. Each report identifies
 the linked engine and revision. Tests run serially within one invocation.
 
+The lightweight runner controls use Python and temporary SQLite fixtures.
+They exercise profile selection, coverage of repeated calls, durability rules,
+and rejection of raw fallback, missing objects and stale checksums.
+
+```sh
+python3 -B -m unittest discover -s bench/iofault -v
+```
+
+For a full fault sweep with both engines already built, run each serially.
+
+```sh
+SMARTDISK_ENGINE=blood python3 -B bench/iofault/run.py --all-configs --extended --all-offsets
+SMARTDISK_ENGINE=rust python3 -B bench/iofault/run.py --all-configs --extended --all-offsets
+```
+
 ## Base scenario
 
 1. Seed a 64 KiB image with deterministic incompressible bytes, sync, checkpoint
@@ -79,14 +94,34 @@ the exact image after the second sync. This scenario also covers raw records.
 
 ## Coverage and results
 
-The default tests direct LZ4 and shared LZFSE. It selects the first and last
+The default tests direct LZ4 and shared LZFSE. `--all-configs` exercises
+each available policy with both direct and shared storage. The native probe
+checks ImageStore's codec support against the running macOS version.
+LZMesh and LZRaven require macOS 27 or later.
+
+| Host | Policies | Base | Packed | Recovery | All profiles |
+| --- | --- | ---: | ---: | ---: | ---: |
+| macOS 26 | Raw (0), LZ4 (1), LZFSE (2), LZBitmap (3) | 8 | 6 | 8 | 22 |
+| macOS 27+ | Policies 0–3 plus LZMesh (4) and LZRaven (5) | 12 | 10 | 12 | 34 |
+
+Each uninterrupted control checks the stored policy, layout and block size.
+It examines the first two repeated slots in the base scenario and all eight
+populated slots in the other scenarios. Compressed records must contain
+a nonempty codec stream followed by the expected decoded SHA-256, totaling
+less than 4 KiB. Raw records must equal their original bytes. The JSON
+fields `available_codecs` and `control_encoding` report host support and
+the number of checked slots, compressed slots and largest checked payload.
+Slot counts include repeated references to a shared object.
+
+The default sampling selects the first and last
 call for each phase, file and method, plus the first full-page write in each
 group. `--quick` selects the first call in each group. Both sampling modes
 always include the packed leaf reads and the final frame of each WAL stage
 in their respective scenarios. `--all-offsets` selects every recorded call,
-including repeated offsets. `--all-configs` tests
-all four codec policies with and without sharing. `--details` adds exact call
-coordinates, API results and recovered state for successful trials.
+including repeated offsets. Injection counts depend on the actual SQLite
+trace. `--details` adds exact call coordinates, API results and recovered
+state for successful trials. The runner reuses one seed per profile, runs
+one disposable trial at a time and omits successful case details by default.
 
 Standard output contains a JSON report. `ok` requires every configuration and
 trial to pass, including the required methods on both files in the control

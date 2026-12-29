@@ -8,6 +8,8 @@ python3 -B bench/integrity/test_files.py -v
 
 Run the differential test after building the macOS volume helper. Provide an existing local APFS parent. It may contain unrelated folders. The test makes a new private directory there and only operates on fixtures inside that directory.
 
+The companion `large.py` accepts the same `--tool` and `--scratch` arguments. It checks windows of bytes around eight offsets in a 180 GB sparse file, before and after remounts, memory-mapped changes, truncation and regrowth. It also checks neighboring holes and EOF. The file has about 1 MiB of written data. This test exercises 64-bit addressing and does not measure a compression ratio.
+
 ```sh
 python3 -B bench/integrity/files.py \
   --tool "$PWD/.build/SmartDisk-Blood.app/Contents/MacOS/smartdisk-volume" --scratch "$TMPDIR" \

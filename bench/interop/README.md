@@ -17,9 +17,18 @@ the same wrong content on both copies of a log, extended attribute or database.
 The second command tests live images serially. Each extension gets two new
 2 GiB virtual disks. Blood creates one and Rust creates the other. Each pair
 receives the same seed, operations, file contents and database transactions.
-Use `--matrix` to add eight more pairs across the four codecs and six block
-sizes. Each codec runs at least once with block sharing and once without it.
-This is representative coverage of the geometry options.
+Use `--matrix` to add two pairs for each supported codec, one with shared
+blocks and one without sharing. All six block sizes are represented. These
+are representative combinations of codec, storage layout and block size.
+
+| Codec | Direct blocks | Shared build blocks | Minimum macOS |
+| --- | --- | --- | --- |
+| Raw | Development, 4 KiB | 128 KiB | 26 |
+| LZFSE | Development, 16 KiB | 32 KiB | 26 |
+| LZBitmap | Databases, 8 KiB | 64 KiB | 26 |
+| LZ4 | Development, 128 KiB | 4 KiB | 26 |
+| LZMesh | Development, 16 KiB | 128 KiB | 27 |
+| LZRaven | Databases, 32 KiB | 64 KiB | 27 |
 
 One round on a single image proceeds as follows.
 
@@ -32,18 +41,31 @@ One round on a single image proceeds as follows.
    log history and the binary log attribute also live independently in memory.
    The database must pass SQLite's integrity check. The creator checkpoints
    and ejects the disk.
-3. The other version verifies the ejected image, mounts it, and repeats the
-   checks before any new writes. The test checks the engine name, its archive
-   checksum and the volume layout on every response, plus the actual mount table.
-   A swapped binary or two identical engine archives will fail the run.
+3. The other version verifies the ejected image. A read-only check of the
+   offline SmartDisk/3 store looks for the new generation’s nonzero test
+   pattern. A compressed record must be shorter than its full block and
+   contain the decoded SHA-256 checksum. Raw controls require literal bytes.
+   This catches a codec silently falling back to raw for every write. The
+   other engine then mounts the image and repeats the file checks before
+   making any writes. The test checks the engine name, archive checksum and
+   volume layout on every response, plus the actual mount table. A changed
+   binary, duplicate engine archive or reported storage error fails the run.
 4. The new writer makes the next revision and repeats the exchange, this time
    using the eject barrier alone. The original engine checks the result.
 
-The final pass compares the full reference histories of the two creation
-orders. With the example flags, a successful run covers 22 disks and 88
-handoffs. Counts of compared bytes include repeated reads at successive
-checkpoints and linked names. Backing allocations reflect APFS activity
-and can differ even when the file histories match.
+The final pass checks the operation counts and compares the full reference
+histories of the two creation orders. With two rounds, successful runs cover
+the following cases.
+
+| Settings | Images | Handoffs | Deck operations | Full tree checks | Offline verifies |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Defaults | 6 | 24 | 624 | 48 | 30 |
+| Matrix on macOS 26 | 22 | 88 | 2,288 | 176 | 110 |
+| Matrix on macOS 27+ | 30 | 120 | 3,120 | 240 | 150 |
+
+Half of the handoffs go in each direction. Counts of compared bytes include
+repeated reads at successive checkpoints and linked names. Backing allocations
+reflect APFS activity and can differ even when the file histories match.
 
 Standard output is JSON without paths or file payloads. Progress and any
 preserved fixture location are on standard error. Success removes only the

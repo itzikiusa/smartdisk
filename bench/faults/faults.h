@@ -10,7 +10,11 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { geometries = 48, slots = 13, max_threads = 4 };
+enum {
+    block_sizes = 6, base_policies = 4, max_policies = 6,
+    max_geometries = 2 * max_policies * block_sizes,
+    slots = 13, max_threads = 4
+};
 typedef struct {
     uint64_t seed;
     unsigned steps, threads, crashes;
@@ -23,7 +27,7 @@ typedef struct {
 
 extern Options options;
 extern Stats totals;
-extern unsigned geometry_id;
+extern unsigned geometry_id, geometries;
 extern _Thread_local const char *phase;
 extern _Thread_local unsigned lane_id, step;
 

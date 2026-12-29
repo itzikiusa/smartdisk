@@ -1,10 +1,11 @@
 #include "faults.h"
+#include "SmartBlocksABI.h"
 #include <limits.h>
 #include <sys/stat.h>
 
 Options options;
 Stats totals;
-unsigned geometry_id;
+unsigned geometry_id, geometries;
 _Thread_local const char *phase = "setup";
 _Thread_local unsigned lane_id, step;
 
@@ -17,9 +18,16 @@ _Noreturn void failure(const char *file, int line, const char *expression, int e
 
 SDImageConfig geometry(unsigned id) {
     REQUIRE(id < geometries);
-    uint32_t block = 4096u << (id % 6);
-    return (SDImageConfig){.capacity = slots * block, .block_size = block, .policy = id / 6 % 4,
-                           .shared = id / 24, .profile = id / 24 ? 2 : 1 + 2 * (id % 2)};
+    // Keep the original 48 IDs and their random streams stable. Append
+    // LZMesh and LZRaven in both layouts only on systems that support them.
+    unsigned group = id / block_sizes;
+    unsigned first = group < 2 * base_policies ? 0 : base_policies;
+    unsigned count = first ? max_policies - base_policies : base_policies;
+    group -= 2 * first;
+    unsigned shared = group / count;
+    uint32_t block = 4096u << (id % block_sizes);
+    return (SDImageConfig){.capacity = slots * block, .block_size = block, .policy = first + group % count,
+                           .shared = shared, .profile = shared ? 2 : 1 + 2 * (id % 2)};
 }
 
 // Closed SQLite handles can leave sidecars in the private fixture.
@@ -76,6 +84,12 @@ static uint64_t number(const char *text, uint64_t min, uint64_t max) {
 }
 
 int main(int argc, char **argv) {
+    // The crash writer is a fresh executable. Establish the same matrix
+    // before dispatching either process and fail if the host skips a codec.
+    unsigned policies = base_policies;
+    if (__builtin_available(macOS 27.0, *)) policies = max_policies;
+    for (unsigned p = 0; p < max_policies; p++) REQUIRE(sd_policy_available(p) == (p < policies));
+    geometries = 2 * policies * block_sizes;
     if (argc == 1 && !strcmp(argv[0], "smartdisk-private-crash-writer")) crash_writer();
     bool stress = argc > 1 && !strcmp(argv[1], "--stress");
     int start = stress || (argc > 1 && !strcmp(argv[1], "--smoke")) ? 2 : 1;
@@ -97,18 +111,25 @@ int main(int argc, char **argv) {
     SYS(mkdtemp(work));
     SYS(chdir(work) == 0);
     setvbuf(stdout, NULL, _IOLBF, 0);
-    printf("{\"event\":\"start\",\"seed\":%" PRIu64 ",\"steps\":%u,\"threads\":%u,\"crashes\":%u}\n",
-           options.seed, options.steps, options.threads, options.crashes);
+    printf("{\"event\":\"start\",\"engine\":\"%s\",\"engine_build\":\"%s\","
+           "\"policies\":%u,\"geometries\":%u,\"seed\":%" PRIu64 ",\"steps\":%u,\"threads\":%u,\"crashes\":%u}\n",
+           sdi_engine(), sdi_revision(), policies, geometries, options.seed, options.steps, options.threads,
+           options.crashes);
+    bool covered[max_policies][2][block_sizes] = {0};
     for (geometry_id = 0; geometry_id < geometries; geometry_id++) {
-        exercise_operations();
         SDImageConfig c = geometry(geometry_id);
+        REQUIRE(c.policy < policies && c.shared < 2);
+        unsigned size = geometry_id % block_sizes;
+        REQUIRE(c.block_size == (4096u << size) && !covered[c.policy][c.shared][size]);
+        covered[c.policy][c.shared][size] = true;
+        exercise_operations();
         printf("{\"event\":\"geometry_pass\",\"id\":%u,\"block\":%u,\"codec\":%u,\"shared\":%u}\n",
                geometry_id, c.block_size, c.policy, c.shared);
     }
     for (unsigned i = 0; i < options.crashes; i++) exercise_crash(executable, i);
     SYS(chdir("..") == 0);
     SYS(rmdir(work) == 0);
-    printf("{\"event\":\"pass\",\"seed\":%" PRIu64 ",\"geometries\":%d,\"random_steps\":%u,"
+    printf("{\"event\":\"pass\",\"seed\":%" PRIu64 ",\"geometries\":%u,\"random_steps\":%u,"
            "\"reads\":%" PRIu64 ",\"writes\":%" PRIu64 ",\"invalid_calls\":%" PRIu64 ","
            "\"lane_writes\":%" PRIu64 ",\"reopens\":%" PRIu64 ",\"bytes_compared\":%" PRIu64 ","
            "\"crashes\":%u,\"partial\":%u,\"before\":%u,\"after\":%u,\"race_pre\":%u,"

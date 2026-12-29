@@ -68,8 +68,8 @@ static void seed(uint32_t policy, uint32_t shared) {
     int blocks = 0, objects = 0;
     if (scenario != BASE && policy) {
         int packed = scalar(store->db, shared ?
-            "SELECT count(*) FROM objects WHERE length(payload) BETWEEN 1 AND 4095" :
-            "SELECT count(*) FROM blocks WHERE length(payload) BETWEEN 1 AND 4095");
+            "SELECT count(*) FROM objects WHERE length(payload) BETWEEN 33 AND 4095" :
+            "SELECT count(*) FROM blocks WHERE length(payload) BETWEEN 33 AND 4095");
         if (packed != PACKED_ROWS) fail("fixture did not encode all compressed records");
         blocks = scalar(store->db, "SELECT rootpage FROM sqlite_schema WHERE name='blocks'");
         if (shared) objects = scalar(store->db, "SELECT rootpage FROM sqlite_schema WHERE name='objects'");
@@ -185,6 +185,16 @@ int main(int argc, char **argv) {
         st.st_uid != geteuid() || (st.st_mode & 077)) fail("private test directory required");
     umask(077);
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc == 2 && !strcmp(argv[1], "policy-count")) {
+        // Use the runtime OS, independent of Python's deployment target.
+        // A missing codec on a supported host must be a failed preflight.
+        int count = 4;
+        if (__builtin_available(macOS 27.0, *)) count = 6;
+        for (int policy = 0; policy < 6; policy++)
+            if (sd_policy_available(policy) != (policy < count)) fail("unexpected host codec support");
+        printf("%d\n", count);
+        return 0;
+    }
     if (argc < 3) fail("scenario required");
     if (!strcmp(argv[argc - 1], "packed")) scenario = PACKED;
     else if (!strcmp(argv[argc - 1], "recovery")) scenario = RECOVERY;

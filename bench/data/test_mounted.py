@@ -22,6 +22,20 @@ EXTENSIONS = ("development", "builds", "databases")
 CAPACITY = 2 * 1024**3
 
 
+def sharing(status):
+    """Retain only verified counters, never paths or checksums of private data."""
+    raw = status["sharing"]
+    keys = ("slots", "objects", "stored_bytes", "unshared_bytes")
+    require(all(type(raw[key]) is int and raw[key] >= 0 for key in keys), "invalid sharing measurements")
+    slots, objects, stored, unshared = (raw[key] for key in keys)
+    require(objects <= slots <= status["capacity_bytes"] // status["block_bytes"]
+            and (objects == 0) == (slots == 0) == (stored == 0)
+            and objects <= stored <= objects * status["block_bytes"]
+            and slots - objects <= unshared - stored <= (slots - objects) * status["block_bytes"]
+            and (status["shared_blocks"] or slots == objects), "inconsistent sharing measurements")
+    return {key: raw[key] for key in keys}
+
+
 def mount_table():
     # The source field of local transport mounts is private. Keep mountpoints only.
     table = {}

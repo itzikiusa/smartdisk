@@ -3,17 +3,20 @@
 
 import argparse
 from collections import Counter, defaultdict
+from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CODECS = ("raw", "lz4", "lzfse", "lzbitmap")
+CODECS = ("raw", "lz4", "lzfse", "lzbitmap", "lzmesh", "lzraven")
 FAULTS = {
     "xRead": ("read-error", "short-read", "exit"),
     "xWrite": ("write-error", "full", "short-write", "exit", "torn-exit"),
@@ -40,6 +43,13 @@ class Event(NamedTuple):
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
+
+
+def configurations(scenarios, all_configs, policy_count):
+    require(policy_count in (4, 6), f"unexpected number of available policies {policy_count}")
+    layouts = [(p, s) for p in range(policy_count) for s in range(2)] if all_configs else [(1, 0), (2, 1)]
+    return [(scenario, p, s) for scenario in scenarios for p, s in layouts
+            if scenario != "packed" or p != 0]
 
 
 def build(work, engine):
@@ -124,7 +134,35 @@ def validate(event, action, results, state, scenario):
         require(results.get("sync") == 0, "missing sync acknowledgement before maintenance")
 
 
-def replay(binary, seed, scenario, event=None, action="trace", failures=None):
+def check_encoding(folder, scenario, policy, shared):
+    """Inspect the closed control image independently of ImageStore's byte verification."""
+    wal = folder / "image.sqlite-wal"
+    require(not wal.exists() or wal.stat().st_size == 0, "control has uncheckpointed WAL data")
+    uri = (folder / "image.sqlite").as_uri() + "?mode=ro&immutable=1"
+    count = 2 if scenario == "base" else 8
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        header = db.execute("SELECT format,policy,shared,block_size FROM image").fetchall()
+        require(header == [("SmartDisk/3", policy, shared, 4096)], "control image configuration changed")
+        query = ("SELECT slot,o.payload FROM blocks LEFT JOIN objects o USING(digest)" if shared else
+                 "SELECT slot,payload FROM blocks")
+        rows = db.execute(query + " WHERE slot < ? ORDER BY slot", (count,)).fetchall()
+    require([slot for slot, _ in rows] == list(range(count)), "missing control slots")
+    for slot, payload in rows:
+        plain = bytes([0x6b if scenario == "base" else slot + 1]) * 4096
+        if scenario == "packed" and slot == 6:
+            plain = plain[:123] + b"\x6b" * 173 + plain[296:]
+        if policy:
+            require(isinstance(payload, bytes) and 32 < len(payload) < 4096,
+                    f"expected a compressed payload at slot {slot}")
+            require(payload[-32:] == hashlib.sha256(plain).digest(),
+                    f"incorrect decoded checksum at slot {slot}")
+        else:
+            require(payload == plain, f"expected raw bytes at slot {slot}")
+    return dict(checked_slots=count, compressed_slots=count if policy else 0,
+                largest_payload_bytes=max(len(payload) for _, payload in rows))
+
+
+def replay(binary, seed, scenario, event=None, action="trace", failures=None, control=None):
     with tempfile.TemporaryDirectory(dir=binary.parent, prefix="case-") as tmp:
         case = Path(tmp)
         trial_dir = case / "interrupted" if failures else case
@@ -149,8 +187,9 @@ def replay(binary, seed, scenario, event=None, action="trace", failures=None):
                 require(events == [event], f"trace drift, actual event {events}")
             state = output(recovery)
             validate(event, action, results, state, scenario)
-            return events, results, state
-        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            encoding = check_encoding(check_dir, scenario, *control) if control else None
+            return events, results, state, encoding
+        except (RuntimeError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
             message = f"{exc}, API results {results}"
             if failures:
                 shutil.copytree(case, failures / case.name)
@@ -200,7 +239,7 @@ def profile(binary, policy, shared, mode, details, engine, scenario, failures):
     require(not wal.exists() or wal.stat().st_size == 0, "seed still has an uncheckpointed WAL")
     pages = packed_pages(seed, int(blocks), int(objects)) if scenario != "base" and policy else {}
     sizes = recovery_seed(binary, seed) if scenario == "recovery" else []
-    events, _, _ = replay(binary, seed, scenario, failures=failures)
+    events, _, _, encoding = replay(binary, seed, scenario, failures=failures, control=(policy, shared))
     observed = {(e.file, e.call) for e in events}
     required = {(kind, call) for kind in ("db", "wal") for call in FAULTS}
     if scenario == "recovery":
@@ -225,7 +264,7 @@ def profile(binary, policy, shared, mode, details, engine, scenario, failures):
                 targets.append(frames[0])
     summary = {
         "codec": CODECS[policy], "shared": bool(shared), "sqlite": sqlite, "native_vfs": vfs,
-        "revision": revision, "scenario": scenario,
+        "revision": revision, "scenario": scenario, "control_encoding": encoding,
         "control_calls": len(events), "target_calls": len(targets),
         "targets": Counter(f"{e.phase}.{e.file}.{e.call}" for e in targets),
         "cases": 0, "passed": 0, "failures": [], "actions": Counter(), "states": Counter(),
@@ -246,7 +285,7 @@ def profile(binary, policy, shared, mode, details, engine, scenario, failures):
             summary["actions"][action] += 1
             row = dict(event._asdict(), action=action)
             try:
-                _, result, state = replay(binary, seed, scenario, event, action, failures)
+                _, result, state, _ = replay(binary, seed, scenario, event, action, failures)
             except (RuntimeError, subprocess.TimeoutExpired) as exc:
                 summary["failures"].append(dict(row, error=str(exc)))
                 continue
@@ -271,11 +310,11 @@ def main():
     scenarios.add_argument("--extended", action="store_true",
                            help="also exercise packed compressed rows and interrupted WAL recovery")
     scenarios.add_argument("--scenario", choices=PHASES, default="base", help="test one scenario")
-    parser.add_argument("--all-configs", action="store_true", help="all four codecs, direct and shared")
+    parser.add_argument("--all-configs", action="store_true",
+                        help="all host policies, direct and shared (LZMesh and LZRaven require macOS 27+)")
     parser.add_argument("--details", action="store_true", help="include successful case records")
     parser.add_argument("--keep-failures", action="store_true", help="save failed temporary cases")
     args = parser.parse_args()
-    configs = [(p, s) for p in range(4) for s in range(2)] if args.all_configs else [(1, 0), (2, 1)]
     engine = os.environ.get("SMARTDISK_ENGINE", "blood")
     if engine not in ("blood", "rust"):
         parser.error("SMARTDISK_ENGINE must be blood or rust")
@@ -285,16 +324,16 @@ def main():
     failures = Path(tempfile.mkdtemp(prefix="smartdisk-iofault-failures-")) if args.keep_failures else None
     with tempfile.TemporaryDirectory(prefix="smartdisk-iofault-") as tmp:
         binary = build(Path(tmp).resolve(), engine)
-        for scenario in scenarios:
-            for policy, shared in configs:
-                if scenario == "packed" and policy == 0:
-                    continue  # Raw records cannot share a compressed payload page.
-                try:
-                    report["profiles"].append(profile(binary, policy, shared, args.mode, args.details,
-                                                      engine, scenario, failures))
-                except (RuntimeError, subprocess.TimeoutExpired) as exc:
-                    report["errors"].append(dict(scenario=scenario, codec=CODECS[policy],
-                                                 shared=bool(shared), error=str(exc)))
+        count = int(output(run(binary, binary.parent, "policy-count")))
+        configs = configurations(scenarios, args.all_configs, count)
+        report["available_codecs"] = CODECS[:count]
+        for scenario, policy, shared in configs:
+            try:
+                report["profiles"].append(profile(binary, policy, shared, args.mode, args.details,
+                                                  engine, scenario, failures))
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                report["errors"].append(dict(scenario=scenario, codec=CODECS[policy],
+                                             shared=bool(shared), error=str(exc)))
     if failures:
         if any(failures.iterdir()):
             report["retained_failures"] = str(failures)

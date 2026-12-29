@@ -146,7 +146,7 @@ static bool interrupt_writer(const char *executable, Plan plan, unsigned delay_u
 void exercise_crash(const char *executable, unsigned trial) {
     phase = "crash";
     step = trial;
-    // 17 is coprime to 48. The cut rotates on each complete geometry sweep.
+    // 17 is coprime to both 48 and 72. The cut rotates on each full sweep.
     geometry_id = (trial * 17u) % geometries;
     Plan plan = {options.seed, geometry_id, trial, (trial + trial / geometries) % 4};
     SDImageConfig c = geometry(geometry_id);
@@ -180,6 +180,15 @@ void exercise_crash(const char *executable, unsigned trial) {
     }
     check_config(c);
     OK(sdi_close(store));
+    // Require every (geometry, cut) pair exactly once per full matrix.
+    static unsigned cuts[max_geometries];
+    unsigned bit = 1u << plan.cut;
+    REQUIRE(!(cuts[geometry_id] & bit));
+    cuts[geometry_id] |= bit;
+    if ((trial + 1) % (4 * geometries) == 0) {
+        for (unsigned i = 0; i < geometries; i++) REQUIRE(cuts[i] == 0xf);
+        memset(cuts, 0, sizeof cuts);
+    }
     totals.reads++;
     totals.reopens++;
     totals.compared += c.capacity;
