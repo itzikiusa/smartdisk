@@ -145,6 +145,22 @@ class FullCommandTests(unittest.TestCase):
         self.assertNotIn("sha256", json.dumps(records))
         self.assertIn("2.50×", "\n".join(workflows.markdown(dict(commands=records))))
 
+    def test_wait_totals_include_every_follow_up_and_only_optional_edit_checks(self):
+        sample = workflow()
+        phase(sample, "native", "warm")["seconds"] = 1
+        phase(sample, "package", "warm")["seconds"] = 5
+        phase(sample, "package", "cold")["seconds"] = 500
+        records = check(sample)
+        rows = {row["mode"]: row for row in records[0]["cases"]}
+        self.assertEqual(rows["native"]["total_s"], 11)
+        self.assertEqual(rows["package"]["edit_times"], [10.4])
+        self.assertEqual(rows["package"]["warm_times"], [5])
+        self.assertAlmostEqual(rows["package"]["total_s"], 15.4)
+        self.assertAlmostEqual(rows["package"]["total_pct"], 40)
+        self.assertAlmostEqual(rows["package"]["checked_total_s"], 17.4)
+        self.assertAlmostEqual(rows["package"]["checked_total_pct"], 100 * (17.4 / 11 - 1))
+        self.assertIn("15.400 s | +40.0%", "\n".join(workflows.markdown(dict(commands=records))))
+
     def test_legacy_changed_ranges_keep_unmeasured_peak_distinct_from_zero(self):
         records = check(workflow())
         case = next(c for c in records[0]["cases"] if c["mode"] == "compressed-final")

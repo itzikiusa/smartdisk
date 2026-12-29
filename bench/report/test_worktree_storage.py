@@ -16,7 +16,8 @@ def fixture(side):
     rows = []
     run = dict(schema=1, layout="worktrees", trees=2, jobs=4, incremental=False, verified=True,
                revision="c" * 40, rustc="rustc 1.95.0 (f00a 2026-01-05)", machine="arm64", system="27.0",
-               shared_registry=True, manifest_equal=True, objcopy_checked=True, config=cfg, samples=rows)
+               shared_registry=True, manifest_equal=True, objcopy_checked=True, signatures_checked=True,
+               config=cfg, samples=rows)
 
     def sample(phase, i=0, step=0):
         row = dict(phase=phase)
@@ -119,7 +120,8 @@ class StorageTests(unittest.TestCase):
                 storage.collect(raw(*sides))
         for key, value in (("revision", "d" * 40), ("verified", False), ("trees", 1), ("machine", "x86_64"),
                            ("rustc", "rustc 1.90.0"), ("shared_registry", False), ("jobs", 2),
-                           ("manifest_equal", False), ("objcopy_checked", False), ("incremental", True)):
+                           ("manifest_equal", False), ("objcopy_checked", False), ("signatures_checked", False),
+                           ("incremental", True)):
             inputs = raw("native", "blood")
             inputs["groups"][0]["runs"][1][key] = value
             with self.subTest(key=key), self.assertRaises(ValueError):

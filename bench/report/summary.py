@@ -119,6 +119,9 @@ def markdown(data):
     if "go_tools" in data:
         import go_tools
         yield from go_tools.markdown(data["go_tools"])
+    if "native_apfs" in data:
+        import native_experiment
+        yield from native_experiment.markdown(data["native_apfs"])
     yield from experiments_markdown(data)
     yield from density_markdown(data)
     if "live_read" in data:
@@ -144,6 +147,17 @@ def markdown(data):
     yield ("Native compiler CPU for one edit was " +
            ", ".join(WORKLOADS[k] + " " + elapsed(data["workloads"][k]["native"]["compiler_cpu_ms"]["edit"])
                      for k in ("otto", "rust", "go")) + ".\n")
+    otto = data["workloads"]["otto"]
+    if "compiler_peak_rss_bytes" in otto["native"]:
+        yield "### Peak resident memory for each Cargo command\n"
+        yield ("Each cell is the median of the peak resident sizes Darwin reported for that command "
+               "through `wait4`. Concurrent process peaks can occur at different times. "
+               "Keep this measure separate from the helper and the system file cache.\n")
+        phases = ("cold", "edit", "warm", "core-tests")
+        yield from table(["Storage", "First build", "Edit", "Cache hit", "Core tests"],
+                         [[name, *[f'{otto[key]["compiler_peak_rss_bytes"][phase]/2**20:.1f} MiB'
+                                   for phase in phases]]
+                          for key, name in (("native", "Native APFS"), ("rust", "Rust"), ("blood", "Blood"))])
     yield "### Live heap in the mounted helper\n"
     yield ("These are median snapshots at the final checkpoint across Darwin malloc zones, including the "
            "common host and SQLite. Blocks count live allocations. Reserved memory can exceed the resident "

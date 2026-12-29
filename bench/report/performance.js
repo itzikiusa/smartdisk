@@ -23,16 +23,22 @@ function renderBuildSpeed(report) {
     function matchedEdits(group, clock) {
       const rows = group.cases.slice(1);
       const target = Number(val('workflow-goal'));
-      const met = rows.filter(c => withinBudget(c[clock + 'delta_pct']) && c.ratio > 1 && c.ratio >= target);
+      const metric = val('workflow-budget');
+      const label = {total_pct:'total wait', delta_pct:'median edit', high_pct:'worst edit'}[metric];
+      const score = c => c[clock + metric];
+      const meetsTime = c => metric === 'high_pct' ? c[clock + 'within'] === group.edits : withinBudget(score(c));
+      const met = rows.filter(c => meetsTime(c) && c.ratio > 1 && c.ratio >= target);
       const answer = el('workflow-answer');
       if (met.length) {
         const top = met.reduce((a, b) => a.ratio >= b.ratio ? a : b);
         answer.textContent = top.name + ' achieved ' + ratio(top.ratio) + ' at ' +
-          pct(top[clock + 'delta_pct']) + ' median time change. ' +
+          pct(score(top)) + ' for the ' + label + '. ' +
           top[clock + 'within'] + ' of ' + group.edits + ' edits met the 5% budget.';
       } else {
+        const best = rows.reduce((a, b) => score(a) <= score(b) ? a : b);
         answer.textContent = 'No placement in this trial met both targets. ' +
-          'The fastest median time change was ' + pct(Math.min(...rows.map(c => c[clock + 'delta_pct']))) + '.';
+          'The best ' + label + ' was ' + pct(score(best)) + ' with ' + best.name +
+          ' at ' + ratio(best.ratio) + '.';
       }
       const values = rows.flatMap(c => c[clock + 'changes_pct']);
       const lo = Math.floor((Math.min(-5, ...values) - 2) / 5) * 5;
@@ -57,8 +63,13 @@ function renderBuildSpeed(report) {
         plot.append(node('span', c.name), bar, node('strong', pct(c[clock + 'delta_pct'])));
       }
       el('workflow-plot').replaceChildren(plot);
-      table('workflow-samples', ['Edit', ...rows.map(c => c.name)], Array.from({length:group.edits}, (_, i) =>
-        [String(i + 1), ...rows.map(c => pct(c[clock + 'changes_pct'][i]))]));
+      table('workflow-totals', ['Placement','Total wait','vs native','Slowest edit','Slowest cache hit'],
+        group.cases.map(c => [c.name, fromSeconds(c[clock + 'total_s']),
+          c.mode === 'native' ? '—' : pct(c[clock + 'total_pct']),
+          fromSeconds(Math.max(...c[clock + 'edit_times'])), fromSeconds(Math.max(...c.warm_times))]));
+      table('workflow-samples', ['Edit', ...group.cases.map(c => c.name)], Array.from({length:group.edits}, (_, i) =>
+        [String(i + 1), ...group.cases.map(c => fromSeconds(c[clock + 'edit_times'][i]) +
+          (c.mode === 'native' ? '' : ' (' + pct(c[clock + 'changes_pct'][i]) + ')'))]));
       for (const [i, tr] of Array.from(el('workflow-times').querySelectorAll('tbody tr')).entries()) {
         if (met.includes(group.cases[i])) tr.classList.add('win');
       }
@@ -71,11 +82,12 @@ function renderBuildSpeed(report) {
     function workflow() {
       const group = runs[val('workflow-trial')];
       const clock = val('workflow-clock');
-      table('workflow-times', ['Placement','First use','After edit','vs native','Within 5%','Unchanged','Host retained','Gain'],
+      table('workflow-times', ['Placement','First use','After edit','Edit vs native','Within 5%','Unchanged','Total vs native','Host retained','Gain'],
         group.cases.map(c => [c.name, fromSeconds(c.cold_s), fromSeconds(c[clock + 'edit_s']),
           c.mode === 'native' ? '—' : pct(c[clock + 'delta_pct']),
           c.mode === 'native' ? '—' : c[clock + 'within'] + '/' + group.edits,
-          fromSeconds(c.warm_s), amount(c.edited.host_bytes), ratio(c.ratio)]));
+          fromSeconds(c.warm_s), c.mode === 'native' ? '—' : pct(c[clock + 'total_pct']),
+          amount(c.edited.host_bytes), ratio(c.ratio)]));
       matchedEdits(group, clock);
       table('workflow-cost', ['Placement','Command CPU','Helper CPU','Helper peak RSS','Helper writes','Native retained','Extra check'],
         group.cases.map(c => [c.name, fromSeconds(c.cpu_s), c.helper ? fromSeconds(c.helper.cpu_s) : '—',
@@ -114,6 +126,7 @@ function renderBuildSpeed(report) {
         'Percentages compare matched edits. Host space is measured after restoring the source, before tests.';
     }
     el('workflow-clock').addEventListener('change', workflow);
+    el('workflow-budget').addEventListener('change', workflow);
     el('workflow-goal').addEventListener('change', workflow);
     selectRun('workflow-trial', runs, 'label', workflow);
   } else el('workflow').remove();

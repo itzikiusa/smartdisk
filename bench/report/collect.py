@@ -102,6 +102,9 @@ def projects(runs):
                for r in runs if r["config"]}
     require(len(configs) == 1, "different compression profiles")
     phases = ("cold", "unchanged", "edit", "warm", "restore", "core-tests")
+    has_rss = {"peak_rss_bytes" in row for run in runs for row in run["samples"] if row["phase"] in phases}
+    require(len(has_rss) == 1, "incomplete compiler memory measurements")
+    measured = has_rss.pop()
     report = {}
     for side in SIDES:
         samples = [r["samples"] for r in runs if (r["config"] or dict(engine="native"))["engine"] == side]
@@ -109,6 +112,7 @@ def projects(runs):
         timings = {}
         ranges = {}
         compiler = {}
+        peaks = {}
         for phase in phases:
             timed = [s for entries in samples for s in entries if s["phase"] == phase]
             expected = dict(edit=runs[0]["edits"], warm=runs[0]["edits"], unchanged=3).get(phase, 1)
@@ -118,6 +122,10 @@ def projects(runs):
             values = [s["seconds"] * 1000 for s in timed]
             ranges[phase] = [min(values), max(values)]
             compiler[phase] = median((s["user_seconds"] + s["system_seconds"]) * 1000 for s in timed)
+            if measured:
+                require(all(type(s["peak_rss_bytes"]) is int and s["peak_rss_bytes"] > 0 for s in timed),
+                        "invalid compiler peak memory")
+                peaks[phase] = median(s["peak_rss_bytes"] for s in timed)
         grouped = {k: [s for entries in samples for s in entries if s["phase"] == k]
                    for k in ("before", "built", "edited", "tested", "readback", "reread", "core-tests")}
         require(all(len(grouped[k]) == len(samples) for k in grouped if k != "reread"),
@@ -126,6 +134,8 @@ def projects(runs):
         side_data = dict(timings_ms=timings, range_ms=ranges, compiler_cpu_ms=compiler, trials=len(samples),
                          files=median(s["files"] for s in grouped["readback"]),
                          tests=min(s["tests_passed"] for s in grouped["core-tests"]), stages={})
+        if measured:
+            side_data["compiler_peak_rss_bytes"] = peaks
         for phase in ("built", "edited", "tested"):
             stage = {k: median(s[k] for s in grouped[phase]) for k in ("logical_bytes", "stat_allocated_bytes")}
             if "apfs_unique_bytes" in grouped[phase][0]:
@@ -621,10 +631,10 @@ def collect(folder):
         read(folder, "corpus.json"), read(folder, "scale.json"), archives, read(folder, "unshared.json"))
     if (folder / "gotools.json.gz").exists():
         import go_tools
-        record = read(folder, "gotools.json")
-        require(record["os"] == result["metadata"]["macos"] and record["machine"] == result["metadata"]["machine"],
-                "Go toolchain trials from a different OS or architecture")
-        result["go_tools"] = go_tools.collect(record, archives)
+        result["go_tools"] = go_tools.profiles(read(folder, "gotools.json"), result["metadata"], archives)
+    if (folder / "native.json.gz").exists():
+        from native_experiment import collect as collect_native
+        result["native_apfs"] = collect_native(read(folder, "native.json"), result["metadata"], result["project"])
     if (folder / "performance.json.gz").exists():
         import performance
         result["performance"] = performance.collect(

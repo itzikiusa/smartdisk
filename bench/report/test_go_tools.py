@@ -27,7 +27,9 @@ def fixture():
                     config=None if native else dict(id="go", engine=side, engine_build=ARCHIVES[side],
                         shared_blocks=True, block_bytes=65536, codec="lzbitmap", capacity_bytes=2**31),
                     initial=point(1), filled=point(3), retained=point(5), verifications=[] if native else [
-                        dict(stage=stage, physical_bytes=8500, verify_ms=2) for stage in ("build", "reuse")])
+                        dict(stage=stage, physical_bytes=8500, verify_ms=2,
+                             sharing=dict(slots=15, objects=12, stored_bytes=1000, unshared_bytes=1200))
+                        for stage in ("build", "reuse")])
     return dict(schema=1, verified=True, jobs=4, packages=["std", "cmd/go", "cmd/gofmt", "cmd/compile", "cmd/link"],
                 trials=[[example(go_tools.SIDES[(i+j) % 3]) for j in range(3)] for i in range(3)])
 
@@ -67,3 +69,30 @@ class GoToolsTests(unittest.TestCase):
             go_tools.collect(record, ARCHIVES)
         with self.assertRaises(ValueError):
             go_tools.collect(fixture() | {"trials": []}, ARCHIVES)
+
+    def test_profiles_check_the_navigation_labels_and_the_measured_policy(self):
+        host = dict(macos="27.3", machine="arm64")
+        baseline = dict(fixture(), os=host["macos"], machine=host["machine"])
+        policy = dict(codec="lzmesh", block_bytes=131072, shared_blocks=False)
+        variant = dict(fixture(), os=host["macos"], machine=host["machine"], policy=policy)
+        for group in variant["trials"]:
+            for item in group:
+                if item["config"]:
+                    item["config"].update(policy)
+                    for v in item["verifications"]:
+                        v["sharing"].update(objects=15, unshared_bytes=1000)
+        results = go_tools.profiles([baseline, variant], host, ARCHIVES)
+        self.assertEqual(results["cases"]["blood"]["repeated_blocks"], 3)
+        self.assertEqual(results["alternatives"][0]["cases"]["rust"]["saved_payload"], 0)
+        self.assertIn("LZMesh 128 KiB · sharing off", "\n".join(go_tools.markdown(results)))
+        for records in ([], [variant], [baseline, baseline], [baseline, dict(variant, machine="other")],
+                        [baseline, dict(variant, jobs=2)], [baseline, dict(variant, policy=go_tools.DEFAULT)]):
+            with self.assertRaises(ValueError):
+                go_tools.profiles(records, host, ARCHIVES)
+        for altered in (dict(objects=14, unshared_bytes=1200), dict(stored_bytes=0), dict(slots=14)):
+            stats = variant["trials"][0][1]["verifications"][0]["sharing"]
+            original = stats.copy()
+            stats.update(altered)
+            with self.assertRaises(ValueError):
+                go_tools.profiles([baseline, variant], host, ARCHIVES)
+            stats.update(original)

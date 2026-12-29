@@ -37,6 +37,8 @@ def metadata(run):
             and re.fullmatch(r"[a-zA-Z0-9_+-]+", run["machine"])
             and re.fullmatch(r"rustc [A-Za-z0-9.+-]+( \([A-Za-z0-9 .+-]+\))?", run["rustc"]),
             "invalid checkout metadata")
+    require(run.get("signatures_checked") is (run["machine"] == "arm64"),
+            "missing or incompatible checkout signature checks")
     cfg = run["config"]
     if cfg is None:
         return "native"

@@ -147,6 +147,7 @@ def case(mode, trial, schedule, build, archives):
                   edited=inventory(by_name["edited"], mode), init_s=init,
                   first_build_s=seq[0]["seconds"], cold_s=seq[0]["seconds"] + (init or 0),
                   edit_s=middle("seconds"), warm_s=median(r["seconds"] for r in warm),
+                  warm_times=[r["seconds"] for r in warm],
                   after_reopen_s=seq[-1]["seconds"], binary_bytes=middle("binary_bytes"),
                   cpu_s=median(r["user_seconds"] + r["system_seconds"] for r in edits),
                   cargo_s=middle("cargo_seconds") if wrapped else None,
@@ -195,10 +196,15 @@ def collect(items, project, archives):
             if mode == "native":
                 reference = [s["seconds"] for s in samples]
                 baseline = result["edited"]["host_bytes"]
+                native_total = sum(reference) + sum(result["warm_times"])
             result["ratio"] = baseline / result["edited"]["host_bytes"]
             for prefix, extra in (("", False), ("checked_", True)):
                 times = [s["seconds"] + (s.get("external_check_s", 0) if extra else 0) for s in samples]
                 changes = [100 * (b / a - 1) for a, b in zip(reference, times)]
+                total = sum(times) + sum(result["warm_times"])
+                result[prefix + "edit_times"] = times
+                result[prefix + "total_s"] = total
+                result[prefix + "total_pct"] = 100 * (total / native_total - 1)
                 result[prefix + "edit_s"] = median(times)
                 result[prefix + "delta_pct"] = median(changes)
                 result[prefix + "changes_pct"] = changes
@@ -240,6 +246,12 @@ def markdown(data):
                    f'| {count} | {c["warm_s"]:.3f} s | {c["checked_edit_s"]:.3f} s | '
                    f'{(s["host_bytes"] - native)/1e9:.2f} + {native/1e9:.2f} | {c["ratio"]:.2f}× |')
         yield ""
+        yield "| Placement | Sum of edits and cache hits | Total vs native | Slowest edit | Slowest hit |"
+        yield "| --- | ---: | ---: | ---: | ---: |"
+        for c in group["cases"]:
+            yield (f'| {c["name"]} | {c["total_s"]:.3f} s | {c["total_pct"]:+.1f}% '
+                   f'| {max(c["edit_times"]):.3f} s | {max(c["warm_times"]):.3f} s |')
+        yield ""
         yield "| Placement | Launcher init | First command | Edit change range | Cargo | Automatic check | Other launcher time | Command CPU | Helper CPU | Helper peak RSS |"
         yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         def seconds_cell(n):
@@ -279,7 +291,9 @@ def markdown(data):
     yield ("Interleaved trials rotate the order on each edit. Consecutive trials finish all edits in one "
            "checkout before switching, starting on native APFS. These reflect sustained use but are more "
            "sensitive to changing system load. Percentages compare matched edits. The range covers the "
-           "smallest and largest changes. "
+           "smallest and largest changes. Session totals add all edit commands and their unchanged follow-ups, "
+           "so a single long wait counts in full. These totals exclude the first build, separate probes, "
+           "optional checks and source restoration. "
            "Command CPU includes children. Helper counters also cover independent probes through the closing "
            "checkpoint. The I/O table shows medians of selected helper operations at the virtual disk, "
            "including read-ahead. Those operations can overlap compiler work. Peak RSS covers the helper "

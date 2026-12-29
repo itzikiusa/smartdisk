@@ -140,6 +140,23 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(result["rust"]["mount_ms"], 125)
         self.assertNotIn("helper", result["native"])
 
+    def test_command_rss_requires_complete_per_phase_measurements(self):
+        self.assertNotIn("compiler_peak_rss_bytes", projects(self.trials)["native"])
+        for run in self.trials:
+            for i, row in enumerate(run["samples"]):
+                if "seconds" in row:
+                    row["peak_rss_bytes"] = 100 + i
+        result = projects(self.trials)
+        self.assertEqual(result["native"]["compiler_peak_rss_bytes"]["unchanged"], 102)
+        self.assertEqual(result["rust"]["compiler_peak_rss_bytes"]["edit"], 104)
+        for invalid in (None, True, 0, -1, 0.5):
+            self.trials[1]["samples"][0]["peak_rss_bytes"] = invalid
+            with self.assertRaises(ValueError):
+                projects(self.trials)
+        del self.trials[1]["samples"][0]["peak_rss_bytes"]
+        with self.assertRaises(ValueError):
+            projects(self.trials)
+
     def test_rejects_misleading_comparisons(self):
         for key, value in (("incremental", False), ("edits", 2), ("jobs", 1), ("verified", False),
                            ("revision", "other"), ("rustc", "other"), ("layout", "native-binary"),

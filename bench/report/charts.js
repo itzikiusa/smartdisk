@@ -91,15 +91,18 @@ function placement() {
   const sample = data.workloads[val('task')];
   return sides.map(k => sample[k].stages ? sample[k].stages[val('stage')] : sample[k]);
 }
-function goTools(sample) {
+function goTools(preset) {
+  const profiles = [preset, ...(preset.alternatives || [])];
   el('go-tools').hidden = false;
-  el('go-method').textContent = `Built the standard library, Go driver, formatter, compiler and linker from ${sample.version} with ${sample.jobs} jobs in ${sample.rounds} rounds. Each cache started empty. Compressed builds ran through the Go extension. Native builds ran directly. All cache files matched after reopening. Cache hits recompiled zero packages. The reopened hit follows a full readback. Time changes compare matched rounds. Host space includes the full store before eject.`;
-  table('go-cost', ['Cache','Command CPU','Helper CPU','Helper peak RSS'], sides.map(side => {
-    const c = sample.cases[side];
-    return [side, duration(c.command_cpu), side === 'native' ? '—' : duration(c.helper_cpu),
-      side === 'native' ? '—' : ram(c.rss)];
-  }));
+  choices('go-profile', profiles.map(p => p.label), '0');
   function update() {
+    const sample = profiles[val('go-profile')];
+    el('go-method').textContent = `Built the standard library, Go driver, formatter, compiler and linker from ${sample.version} with ${sample.jobs} jobs in ${sample.rounds} rounds. Each cache started empty. SmartDisk builds ran through the Go extension. Native builds ran directly. All cache files matched after reopening. Cache hits recompiled zero packages. The reopened hit follows a full readback. Time changes compare matched rounds. Host space includes the full store before eject.`;
+    table('go-cost', ['Cache','Command CPU','Helper CPU','Helper peak RSS','Reused blocks','Saved payload'], sides.map(side => {
+      const c = sample.cases[side];
+      return [side, duration(c.command_cpu), ...(side === 'native' ? ['—','—','—','—'] :
+        [duration(c.helper_cpu), ram(c.rss), count(c.repeated_blocks), amount(c.saved_payload)])];
+    }));
     const phase = val('go-phase');
     table('go-times', ['Cache','Wait','vs native','Within 5%','Files','Host space','Gain'], sides.map(side => {
       const c = sample.cases[side];
@@ -109,7 +112,49 @@ function goTools(sample) {
     }));
   }
   el('go-phase').addEventListener('change', update);
+  el('go-profile').addEventListener('change', update);
   update();
+}
+function nativeCaches(sample) {
+  const trials = [...sample.cargo, sample.go];
+  const phases = {cold:'First build before packing', first:'First cache hit', edit:'Rebuild after an edit',
+    warm:'Warm cache hit', restore:'Restore source', reopened:'Hit after reading all files'};
+  const stages = {cold:'After build', ready:'After copy', edited:'After edits', restored:'After restore',
+    source:'After build', before:'After copy', after:'After hits', final:'After readback'};
+  el('native-apfs').hidden = false;
+  choices('native-trial', trials.map((t, i) => (t.edits ? 'Trial ' + (i + 1) + ' · ' : '') + t.label), '0');
+  function selectPhase() {
+    const row = trials[val('native-trial')];
+    const p = row.times[val('native-task')];
+    const compare = val('native-task') !== 'cold';
+    table('native-time', ['Build folder','Command time','vs control','Within 5%','CPU time','Peak RSS'],
+      [['Ordinary APFS',duration(p.native.wall_ms),'—','—',duration(p.native.cpu_ms),ram(p.native.peak_rss_bytes)],
+       [compare ? 'Compressed copy' : 'Before copying', duration(p.packed.wall_ms),
+        compare ? pct(p.delta_pct) : '—', compare ? p.within_5pct + '/' + p.pairs : '—',
+        duration(p.packed.cpu_ms),ram(p.packed.peak_rss_bytes)]]);
+  }
+  function selectTrial() {
+    const row = trials[val('native-trial')];
+    choices('native-task', Object.fromEntries(Object.keys(row.times).map(k => [k, phases[k]])), row.edits ? 'edit' : 'warm');
+    table('native-space', ['Active files','Ordinary APFS','Copy side','Gain','Compressed files'],
+      Object.entries(row.storage).map(([k, s]) => [stages[k],amount(s.native_bytes),amount(s.packed_bytes),
+        k === 'source' || k === 'cold' ? '—' : format(s.ratio, 2) + '×', count(s.compressed_files)]));
+    const c = row.pack;
+    el('native-cost').textContent = 'One-time cost outside the build clock was ' + duration(c.wall_ms) +
+      ' (' + duration(c.copy_wall_ms) + ' to copy and ' + duration(c.verify_wall_ms) + ' to verify and publish). ' +
+      'Packing used ' + duration(c.cpu_ms) + ' of CPU. The system copier peaked at ' + ram(c.peak_rss_bytes) + '.';
+    el('native-basis').textContent = (row.edits
+      ? 'Cargo used ' + row.jobs + ' jobs and ' + row.edits + ' paired edits. Space includes the active cache and executable. '
+      : row.version + ' used ' + row.jobs + ' jobs in ' + row.rounds + ' paired rounds. Space includes the active cache. ') +
+      'The measurement excludes the previous copy and temporary files. Keeping both versions requires more space. ' +
+      'The percentages compare matched times. Each peak is the highest process RSS observed for that command.';
+    selectPhase();
+  }
+  table('native-edit', ['Action','File size','Host allocation','Compressed'],
+    sample.edit.states.map(s => [s.label,amount(s.logical_bytes),amount(s.allocated_bytes),s.compressed ? 'Yes' : 'No']));
+  el('native-trial').addEventListener('change', selectTrial);
+  el('native-task').addEventListener('change', selectPhase);
+  selectTrial();
 }
 function projection() {
   const sizes = placement();
@@ -148,21 +193,25 @@ function daily() {
   bars('elapsed', times, duration, true);
   const project = task === 'otto';
   const compiler = Boolean(items.native.compiler_cpu_ms);
+  const compilerMemory = Boolean(items.native.compiler_peak_rss_bytes);
   const note = project ? 'Both Cargo output directories were on the measured filesystem. The source edit on the host finished before timing started. ' +
     'Incremental compilation was ' + (data.project.incremental ? 'enabled.' : 'disabled.') :
     compiler ? 'The source edit on the host was timed with the rebuild. Space includes outputs from both worktrees.' :
     'The fixture used fresh storage for every trial. Total time sums the timed operations and excludes verification.';
   el('context').textContent = 'Dotted line at native time +5%. Ratios use native file allocation divided by total backing allocation. ' + note;
   el('repeat').textContent = count(items.native.trials) + ' trials per side · medians';
-  const columns = ['Storage', ...(compiler ? ['Compiler CPU'] : []), 'Helper CPU', 'Helper peak RAM',
+  const columns = ['Storage', ...(compiler ? ['Compiler CPU'] : []), ...(compilerMemory ? ['Command peak RSS'] : []),
+    'Helper CPU', 'Helper peak RAM',
     'Read requests', 'Write requests', 'Sync calls'];
   table('resources', columns, sides.map(e => {
     const item = items[e], h = item.helper;
     return [e, ...(compiler ? [duration(item.compiler_cpu_ms[phase])] : []),
+      ...(compilerMemory ? [ram(item.compiler_peak_rss_bytes[phase])] : []),
       ...(h ? [duration(h.cpu_ms), ram(h.peak_rss_bytes), count(h.reads), count(h.writes), count(h.syncs)]
         : ['—','—','—','—','—'])];
   }));
   el('basis').textContent = (compiler ? 'Compiler CPU covers the selected operation. ' : '') +
+    (compilerMemory ? 'Command peak RSS is the median peak reported by Darwin for each Cargo invocation. Process peaks can occur at different times. ' : '') +
     'Helper counters cover the entire workload through its last checkpoint, including synchronization. RAM is the median peak resident size of that process. Native APFS runs without this helper. OS caches and the app window are outside the measurement.';
   table('sizes', ['Storage','File lengths','File allocation','Inside APFS','On host'], sides.map((e, i) => {
     const s = sized[i];
@@ -372,6 +421,7 @@ el('probe').addEventListener('change', probe);
 for (const id of ['buffers','codec','block','payload','operation']) el(id).addEventListener('change', engine);
 selectTask();
 if (data.go_tools) goTools(data.go_tools);
+if (data.native_apfs) nativeCaches(data.native_apfs);
 renderDensity(data);
 renderTypeSweep(data);
 renderMix(data);

@@ -23,6 +23,33 @@ def sample():
 
 
 class MixTests(unittest.TestCase):
+    @staticmethod
+    def expanded():
+        data = sample()
+        sides = {"native": {"host_bytes": 180}, "blood": {"host_bytes": 40}, "rust": {"host_bytes": 45}}
+        data["performance"] = dict(trees=dict(groups=[dict(trees=2, sides={"native": {}, "blood": {}}),
+                                                      dict(trees=15, sides=sides)]))
+        data["go_tools"] = dict(cases=dict(native=dict(host=120), blood=dict(host=30), rust=dict(host=60)))
+        data["go_tools"]["alternatives"] = [dict(cases=dict(native=dict(host=80), blood=dict(host=24), rust=dict(host=16)))]
+        return data
+
+    def test_real_multi_checkout_and_tools(self):
+        data = self.expanded()
+        result = mix.plan(data, stage="trees")
+        self.assertEqual(result["blood"]["used"], 830)
+        self.assertEqual(result["rust"]["used"], 845)
+        self.assertEqual(mix.plan(data, stage="trees", go_basis="fixture")["rust"]["used"], 835)
+        self.assertEqual(mix.plan(data, stage="trees", go_basis="alternative-0")["rust"]["go"], 8)
+        report = mix.markdown(data)
+        self.assertIn("| 180 GB | Independent checkouts | Blood | 780 GB | 830.00 GB | 170.00 GB | 1.205× |", report)
+        self.assertIn("15 builds", "\n".join(report))
+        with self.assertRaises(ValueError):
+            mix.plan(sample(), stage="trees")
+        with self.assertRaises(ValueError):
+            mix.plan(sample(), go_basis="tools")
+        with self.assertRaises(ValueError):
+            mix.plan(data, go_basis="other")
+
     def test_default_uses_native_and_matching_host_allocations(self):
         result = mix.plan(sample())
         self.assertEqual(result["native"], 780)
@@ -102,9 +129,12 @@ class MixTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node is optional for cross-checking the browser calculator")
     def test_browser_and_markdown_agree(self):
-        cases = [[drive, rust, go, stage, goal] for stage in mix.STAGES for goal in mix.GOALS
+        data = self.expanded()
+        cases = [[drive, rust, go, stage, goal, basis] for stage in mix.STAGES for goal in mix.GOALS
+                 for basis in ("tools", "fixture", "alternative-0")
                  for drive, rust, go in ((1000, 70, 40), (1000, 150, 40), (1000, 180, 40), (500, 400, 0),
                                          (1000, 500, 0), (1000, 500.000000001, 0), (1, 0, 0), (0.3, 0.1, 0.2))]
+        cases.extend([[], [1000, 180, 40, "trees", 2]])
         code = Path(__file__).with_name("mix.js").read_text() + """
 const {data, cases} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const assert = require('node:assert/strict');
@@ -113,12 +143,14 @@ for (const args of [[0, 0, 0], [100, 90, 11], [NaN], [1, null, 0], [1, 0, -1], [
   assert.throws(() => mixPlan(data, ...args), RangeError);
 }
 assert.throws(() => mixPlan({workloads:{}}), /measurement/);
+assert.throws(() => mixPlan({workloads:{}}, 1000, 180, 0, 'trees'), /measurement/);
+assert.throws(() => mixPlan(data, 1000, 180, 40, 'tested', 2, 'unknown'), RangeError);
 process.stdout.write(JSON.stringify(cases.map(args => mixPlan(data, ...args))));
 """
         run = subprocess.run(["node", "-e", code], text=True, capture_output=True,
-                             input=json.dumps(dict(data=sample(), cases=cases)), timeout=5)
+                             input=json.dumps(dict(data=data, cases=cases)), timeout=5)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(json.loads(run.stdout), [mix.plan(sample(), *args) for args in cases])
+        self.assertEqual(json.loads(run.stdout), [mix.plan(data, *args) for args in cases])
 
 
 if __name__ == "__main__":

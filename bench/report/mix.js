@@ -2,7 +2,12 @@
 
 // Mirror mix.py. Convert SI GB to integer bytes before checking limits so
 // e.g. 0.1 GB + 0.2 GB fills a 0.3 GB drive exactly.
-function mixPlan(data, drive = 1000, rust = 180, go = 40, stage = 'tested', goal = 2) {
+function mixCheckouts(data) {
+  return data.performance?.trees?.groups?.find(g => ['native', 'rust', 'blood'].every(k => g.sides[k]));
+}
+
+function mixPlan(data, drive = 1000, rust = 180, go = 40, stage = 'tested', goal = 2,
+                 goBasis = data.go_tools?.cases?.native ? 'tools' : 'fixture') {
   const gb = 1e9;
   function bytes(n) {
     const size = Math.round(n * gb);
@@ -21,10 +26,13 @@ function mixPlan(data, drive = 1000, rust = 180, go = 40, stage = 'tested', goal
   drive = bytes(drive);
   rust = bytes(rust);
   go = bytes(go);
+  const goOptions = new Map([['tools', data.go_tools?.cases]]);
+  data.go_tools?.alternatives?.forEach((p, i) => goOptions.set('alternative-' + i, p.cases));
   if (!drive) throw new RangeError('Drive size must be greater than zero.');
   if (rust + go > drive) throw new RangeError('Rust outputs and Go cache together exceed the drive size.');
-  if (!['built', 'edited', 'tested'].includes(stage) || ![2, 4, 10, 100].includes(goal)) {
-    throw new RangeError('Choose a listed build stage and capacity goal.');
+  if (!['built', 'edited', 'tested', 'trees'].includes(stage) || ![2, 4, 10, 100].includes(goal)
+      || (goBasis !== 'fixture' && !goOptions.has(goBasis))) {
+    throw new RangeError('Choose a listed Rust workload, Go sample and capacity goal.');
   }
   const native = drive - rust - go;
   const limit = drive / goal;
@@ -35,11 +43,17 @@ function mixPlan(data, drive = 1000, rust = 180, go = 40, stage = 'tested', goal
   };
   const otto = data.workloads?.otto;
   const cache = data.workloads?.go;
+  const tools = goOptions.get(goBasis);
+  const trees = mixCheckouts(data)?.sides;
   const base = otto?.native?.stages?.[stage];
   for (const engine of ['blood', 'rust']) {
-    const cargo = project(rust, otto?.[engine]?.stages?.[stage]?.physical_bytes,
-      base?.apfs_unique_bytes ?? base?.stat_allocated_bytes);
-    const shared = project(go, cache?.[engine]?.physical_bytes, cache?.native?.allocated_bytes);
+    const cargo = stage === 'trees'
+      ? project(rust, trees?.[engine]?.host_bytes, trees?.native?.host_bytes)
+      : project(rust, otto?.[engine]?.stages?.[stage]?.physical_bytes,
+        base?.apfs_unique_bytes ?? base?.stat_allocated_bytes);
+    const shared = goOptions.has(goBasis)
+      ? project(go, tools?.[engine]?.host, tools?.native?.host)
+      : project(go, cache?.[engine]?.physical_bytes, cache?.native?.allocated_bytes);
     const used = native + cargo + shared;
     if (!Number.isFinite(used) || used <= 0) throw new Error('Invalid projected host allocation.');
     summary[engine] = {
@@ -104,9 +118,16 @@ function renderMix(data) {
   sizes.id = 'mix-sizes';
   for (const n of [70, 150, 180]) add(sizes, 'option').value = n;
   rust.setAttribute('list', sizes.id);
-  const stage = menu('Rust build stage', 'stage', [
+  const group = mixCheckouts(data);
+  const stage = menu('Rust workload', 'stage', [
+    ...(group ? [['trees', group.trees + ' independent checkouts']] : []),
     ['tested', 'After edits and tests'], ['built', 'First build'], ['edited', 'After edits and restore']
   ]);
+  const goBasis = data.go_tools?.cases?.native ? menu('Go sample', 'go-sample', [
+    ['tools', 'Tools · ' + data.go_tools.label],
+    ...(data.go_tools.alternatives || []).map((p, i) => ['alternative-' + i, 'Tools · ' + p.label]),
+    ['fixture', 'Two checkouts']
+  ]) : null;
   const goal = menu('Whole-drive goal', 'goal', [2, 4, 10, 100].map(n => [n, n + '×']));
   const error = add(root, 'p', undefined, 'cost');
   error.id = 'mix-error';
@@ -122,8 +143,9 @@ function renderMix(data) {
   const details = add(root, 'details');
   add(details, 'summary', 'How the planner estimates space');
   add(details, 'p', 'Each workload uses its measured host storage divided by the matching native allocation. ' +
-    'Rust uses the full Otto build at the selected stage. Go uses the shared cache from the two-checkout ' +
-    'fixture. These ratios include the entire backing store. The planner assumes no extra sharing across worktrees.');
+    'These ratios include the entire backing store. Single builds assume no sharing between checkouts. ' +
+    'The Go sample uses a fresh build cache.');
+  const scenario = add(status, 'p', undefined, 'note');
   add(details, 'p', 'The whole-drive ratio divides the original allocation by total projected use. It represents ' +
     'effective capacity only if the proportions, file contents, sharing and overhead remain comparable. ' +
     'Negative savings indicate the files would exceed the drive size. APFS clones, snapshots and free-space ' +
@@ -133,6 +155,7 @@ function renderMix(data) {
     target.replaceChildren();
     summary.replaceChildren();
     goalNote.textContent = '';
+    scenario.textContent = '';
     error.textContent = '';
     for (const field of [drive, rust, go]) field.removeAttribute('aria-invalid');
     const invalid = [drive, rust, go].filter(field => !field.validity.valid ||
@@ -145,7 +168,7 @@ function renderMix(data) {
     const multiple = Number(goal.value);
     let result;
     try {
-      result = mixPlan(data, drive.valueAsNumber, rust.valueAsNumber, go.valueAsNumber, stage.value, multiple);
+      result = mixPlan(data, drive.valueAsNumber, rust.valueAsNumber, go.valueAsNumber, stage.value, multiple, goBasis?.value);
     } catch (e) {
       if (e instanceof RangeError) {
         for (const field of [drive, rust, go]) field.setAttribute('aria-invalid', 'true');
@@ -154,6 +177,11 @@ function renderMix(data) {
       return;
     }
     const engines = [['blood', 'Blood'], ['rust', 'Rust']];
+    if (stage.value === 'trees') {
+      scenario.textContent = 'Measured across ' + group.trees + ' builds of one revision with distinct tags. ' +
+        'These builds used ' + space(group.sides.native.host_bytes / 1e9) + ' on ordinary APFS. ' +
+        'The estimate keeps their measured block sharing. Different revisions can share less.'
+    }
     const message = engines.map(([key, name]) => {
       const row = result[key];
       return name + (row.saved >= 0 ? ' saves ' : ' needs ') + space(Math.abs(row.saved)) +

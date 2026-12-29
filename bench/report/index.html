@@ -63,8 +63,9 @@
       <p id="variation"></p>
     </details>
     <section id="go-tools" hidden>
-      <div class="heading">
-        <h2>Go standard library and tools</h2>
+      <h2>Go standard library and tools</h2>
+      <div class="controls">
+        <label>Storage<select id="go-profile"></select></label>
         <label>Build<select id="go-phase">
           <option value="cold">First build</option>
           <option value="warm">Cache hit</option>
@@ -74,9 +75,9 @@
       <div id="go-times" aria-live="polite"></div>
       <p id="go-method" class="note"></p>
       <details>
-        <summary>CPU and memory on the first build</summary>
+        <summary>CPU, memory and shared blocks</summary>
         <div id="go-cost"></div>
-        <p>Command CPU includes child processes. The helper also covers the checkpoint after the first build. Peak RSS is the helper’s high-water mark at that checkpoint.</p>
+        <p>Command CPU includes child processes. The helper also covers the checkpoint after the first build. Peak RSS is the helper’s high-water mark at that checkpoint. Reused blocks and payload savings come from the first verification after ejection. The host total already reflects sharing and index costs.</p>
       </details>
     </section>
     <div id="live-read"></div>
@@ -156,6 +157,11 @@
           <option value="" selected>From launch to return</option>
           <option value="checked_">Add independent package check</option>
         </select></label>
+        <label>Apply the 5% limit to<select id="workflow-budget">
+          <option value="total_pct" selected>All edits and cache hits together</option>
+          <option value="delta_pct">Median edit</option>
+          <option value="high_pct">Every edit</option>
+        </select></label>
         <label>Target space gain<select id="workflow-goal">
           <option value="1">Any gain</option><option value="2" selected>2×</option>
           <option value="3">3×</option><option value="4">4×</option><option value="5">5×</option>
@@ -163,20 +169,45 @@
       </div>
       <div id="workflow-answer" role="status"></div>
       <div id="workflow-plot"></div>
-      <p class="note">Each dot compares the same edit on SmartDisk and native APFS. The shaded area ends at 5% slower. The vertical line marks equal time. The number on the right is the median.</p>
+      <p class="note">Each dot compares the same edit on SmartDisk and native APFS. The shaded area ends at 5% slower. The vertical line marks equal time. The number on the right is the median. The combined wait includes one unchanged build after each edit.</p>
       <div id="workflow-times"></div>
       <p class="note" id="workflow-note"></p>
       <p class="note" id="workflow-staging" hidden></p>
+      <details>
+        <summary>Total wait and individual edits</summary>
+        <p>Each total adds every edit and one unchanged build per edit. A single slow build counts in full. First use, remount, restoration and benchmark probes are separate. The timing selector can add an independent check to each package edit.</p>
+        <div id="workflow-totals"></div>
+        <div id="workflow-samples"></div>
+      </details>
       <details>
         <summary>Resource use per edit and native space</summary>
         <div id="workflow-cost"></div>
         <div id="workflow-io"></div>
         <p>Virtual disk traffic includes read-ahead and independent checks through the closing checkpoint. The helper times show medians for selected operations, which can overlap compiler work.</p>
         <div id="workflow-breakdown"></div>
-        <div id="workflow-samples"></div>
         <p>Both package modes keep the selected package and final target on native storage. The built-in command checks output identities and verifies an APFS clone or byte equality before returning. Its check has no separate timer. The optional check adds a direct byte comparison for the built-in mode or a separate launcher invocation with hashing and comparison for Python.</p>
         <p>First use excludes mounting and source preparation. Cargo and launcher times are separated only for Python launchers. Other launcher time excludes Cargo and the separately timed automatic check. The harness also runs the executable, compares output trees after reopening and requires a fresh Cargo hit.</p>
         <p>Changing the edit timing leaves resource measurements fixed. Command CPU includes child processes. Helper CPU and writes include independent probes through the closing checkpoint. Helper peak RSS covers the process lifetime through the edits. Host totals include the entire store and retained native outputs.</p>
+      </details>
+    </div>
+    <div id="native-apfs" hidden>
+      <h2>How fast is an APFS cache compressed once?</h2>
+      <p class="note">This separate experiment uses the Mac’s built-in file compression on an idle cache.
+        Both sides build on ordinary APFS. One side then makes a verified compressed copy.
+        New writes can use ordinary storage. The Rust and Blood helpers stay out of this experiment.</p>
+      <div class="controls">
+        <label>Cache experiment<select id="native-trial"></select></label>
+        <label>Workload<select id="native-task"></select></label>
+      </div>
+      <div id="native-time" aria-live="polite"></div>
+      <p class="note" id="native-cost"></p>
+      <div id="native-space"></div>
+      <p class="note" id="native-basis"></p>
+      <details>
+        <summary>What happens to a compressed library after a one-byte edit?</summary>
+        <div id="native-edit"></div>
+        <p>After opening and mapping the file, the probe reads all bytes, opens the copy for writing,
+          changes one byte and syncs it. It reopens the copy, checks every byte and checks the original again.</p>
       </details>
     </div>
     <h2>How much time does a rebuild add?</h2>

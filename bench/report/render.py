@@ -31,6 +31,8 @@ def load(folder):
         required.add("live.json.gz")
     if (folder / "gotools.json.gz").exists():
         required.add("gotools.json.gz")
+    if (folder / "native.json.gz").exists():
+        required.add("native.json.gz")
     require(seen == required | {"engines.jsonl.gz"}, "missing evidence")
     require(not any((folder / name[:-3]).exists() for name in seen), "unexpected uncompressed override")
     return collect(folder)

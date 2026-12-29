@@ -2,6 +2,8 @@
 
 To include the [installed Go toolchain experiment](../real/GO.md), save its result as `go-tools.json` under the runs folder and add `--go-tools go-tools.json` to the archive command. In **Daily use**, select the first build, a cache hit or a hit after readback. Go module files and personal cache contents are outside this compiler trial.
 
+To compare Go policies, repeat `--go-tools` for each additional trial file with the standard preset first. Keep the toolchain and job count fixed. The drive planner can scale any one of these Go samples independently of the Rust workload.
+
 Render the validated measurements locally. The HTML works offline with JavaScript enabled. It contains the charts, controls and summarized numbers in one file. These commands run no builds, mount no images, and require only Python 3 with its standard library.
 
 ```sh
@@ -13,6 +15,8 @@ python3 -B bench/report/performance.py
 
 Choose a new HTML filename for each export. All three commands accept `--input` and default to `bench/results`. The loader checks the complete file list, SHA-256 sums and validation rules before reporting results. The checksums catch changed files relative to the manifest. Verify the provenance of the repository separately.
 
+With Playwright and Chromium installed, run `node bench/report/browser.cjs .build/SmartDisk-comparison.html` against a complete report. An optional second argument names a new folder for screenshots. The browser stays offline. The test exercises the five sections, the storage planner and all engine measurements in light and dark at desktop, tablet and phone widths.
+
 ## Reading the results
 
 | Question | Measurement |
@@ -20,6 +24,7 @@ Choose a new HTML filename for each export. All three commands accept `--input` 
 | Will I wait longer at the terminal? | [Whole command](../real/COMMANDS.md) includes setup done on every call. Check the matched edit percentage and how often edits stayed within 5%. |
 | Which part of the build slowed down? | [Paired builds](../real/PAIRED.md) split compilation, publication, optional verification and helper work. The standalone [rewrite test](../relink/) removes compilation. |
 | How much space will several checkouts take? | [Worktrees](../real/WORKTREES.md) retain independent compiles with separate outputs on a single filesystem. [Corpus copies](../corpus/) instead repeat a fixed tree. |
+| Does a 4× build folder mean a 4× disk? | In the drive planner, enter the space Rust and Go already use on a full drive. Select a single build stage or several independent checkouts. Switch between the Go toolchain and two-checkout cache samples. Everything outside the two entered amounts keeps its original size. |
 | What happens while files are open? | [Live reads](../live_read/) sample backing allocation with the file mapped and compare first access, warm access and full scans. |
 | Does the language change allocation or speed? | Compare [raw engine operations](../engines/) and [heap counts](../allocations/) separately from the shared CLI, SQLite, transport and GUI. |
 | Which files should be eligible? | Compare the [real build tree](../corpus/), [file type samples](../density/), [media](../media/) and [data workloads](../data/). Sample ratios exclude filesystem and database overhead. |
@@ -41,6 +46,7 @@ Run `./scripts/check.sh --mounted --stress` on a supported Mac. Keep its newly c
 - Pass `--live NAME.json` for each independent live read trial, including the native control and both engines at all three settings. Use one input payload and reader throughout.
 - Use `--replay NAME.json` with [mounted codec replay](../recovery/replay.py) results from `--expect-fallback`. Each shared and unshared volume must reject a new encoding on the initial write, survive a handoff to the other engine and return the expected bytes on the third mount.
 - Optional `--performance plan.json` reads a local plan with a baseline commit and project filenames, rewrite groups with a common input digest, paired trial labels and filenames, command filenames and multi-checkout groups. See `performance.package` for the exact mapping. It embeds the measurements in place of local filenames.
+- Use `--native-cargo` once per [one-time APFS cache trial](../real/NATIVE.md), plus `--native-go` and `--native-edit`. These run on the host without either volume helper. The report separates the verified copy cost from later build time.
 - A member of `commands` can also be an object with a `record` filename and a short `label` to distinguish helper variants built with the same engine archive. Recent command trials hash the helper executable before and after the test. Earlier trials identify only the engine archive.
 - The plan can include `read_tuning`, a list of groups with `codec` and `cases`. Each case has requested transfer size `kib`, read-ahead count `ahead`, decoder `lanes` and a list of live read trial filenames in `runs`. Start with a native control using zeros for all three settings. These experimental Rust helper variants require equal trial counts and the same executable digest as the rewrite trial.
 - Set the group's `independent` flag to true for an additional set of trials with `--independent-scan`. Keep the reader build the same within each experiment.
