@@ -180,6 +180,9 @@ def exercise(report, root, volume, source, reader):
     if volume:
         report["stage"] = "final_verify"
         report["final_offline_bytes"] = volume.call("verify")["physical_bytes"]
+    # Keep the identity only in the raw measurements. The public report
+    # checks that every trial read the same bytes and drops the digest.
+    report["payload_sha256"] = fixtures["payload"][2]
 
 
 def run(args):

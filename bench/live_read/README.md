@@ -76,7 +76,8 @@ are locked into RAM. SHA-256 updates process at most 1 MiB at a time.
   SmartDisk, compares both copies byte for byte. Mounted runs finish with
   clean eject and offline verification.
 
-Use only results with exit status zero and `verified=true`. JSON omits input
-paths and digests. Keep stderr local for recovery. Failed runs retain the
+Use only results with exit status zero and `verified=true`. Each raw JSON record includes
+the payload SHA-256 digest to match runs by content. Paths are excluded. The
+aggregate report omits the digest. Keep stderr local for recovery. Failed runs retain the
 private scratch fixture. Cleanup checks mount and image state before
 removing successful fixtures.
