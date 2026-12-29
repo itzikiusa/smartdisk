@@ -1,0 +1,14 @@
+Package {
+    name: "smartblocks"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "sd_image_read", "sd_image_write",
+            "sd_image_read_reuse", "sd_image_write_reuse",
+            "sd_fetch_block", "sd_store_block",
+            "compression_encode_buffer", "compression_decode_buffer",
+            "compression_encode_scratch_buffer_size", "compression_decode_scratch_buffer_size"
+        ]
+    }
+}
