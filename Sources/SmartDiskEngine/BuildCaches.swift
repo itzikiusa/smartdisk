@@ -7,14 +7,23 @@ import Foundation
 public struct BuildCaches: Sendable {
     public let language: String?
     private let scope: String?
+    public let packageDirectory: String?
 
     public init(_ flags: ArraySlice<String>) throws {
         if flags.isEmpty {
             language = nil
             scope = nil
+            packageDirectory = nil
             return
         }
         guard flags.count == 2, let value = flags.last else { throw Failure.options }
+        if flags.first == "--rust-package-dir", value == "auto" || value.hasPrefix("/") {
+            language = "rust"
+            scope = nil
+            packageDirectory = value
+            return
+        }
+        packageDirectory = nil
         switch flags.first {
         case "--go-caches" where ["build", "modules", "both"].contains(value):
             language = "go"
@@ -30,6 +39,8 @@ public struct BuildCaches: Sendable {
     /// unrelated Cargo checkouts must not compete for the same mutable files.
     public func directories(profile: String, project: String) throws -> [String: String] {
         if let language, profile != "builds" && language != profile { throw Failure.mismatch }
+        // This placement has a private pair of roots validated before launch.
+        if packageDirectory != nil { return [:] }
         var result: [String: String] = [:]
         switch language ?? profile {
         case "go":
@@ -55,7 +66,7 @@ public struct BuildCaches: Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .options: "Choose one cache option before --. Use --go-caches build|modules|both or --rust-caches build|home|both."
+            case .options: "Choose one cache option before --. Use --go-caches build|modules|both, --rust-caches build|home|both or --rust-package-dir auto|/absolute/path."
             case .mismatch: "Choose a mounted volume for that language or a general builds volume."
             }
         }

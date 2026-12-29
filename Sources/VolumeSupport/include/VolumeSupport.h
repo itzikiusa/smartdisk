@@ -16,6 +16,9 @@ int sd_accept_command(int listener, char *request);
 int sd_control_call(char request);
 void sd_finish_listening(int listener);
 int sd_launch(const char *executable, const char *path);
+// Inherit the volume pin and standard streams. Return the
+// command exit status, or -1 and errno if spawning or waiting failed.
+int sd_run_cargo(char **arguments);
 int sd_mount_kind(const char *path);
 int sd_flush_volume(const char *path);
 int sd_exclusive_rename(const char *from, const char *to);

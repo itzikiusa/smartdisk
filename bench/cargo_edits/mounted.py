@@ -14,6 +14,7 @@ sys.path[:0] = [str(BENCH / "data"), str(BENCH / "builds")]
 from fixtures import environment
 from test_mounted import Tool, remove_verified_scratch
 from workloads import require
+from package_mode import PackageProbe
 
 
 def exercise(args, root):
@@ -27,8 +28,10 @@ def exercise(args, root):
         env["DYLD_FALLBACK_LIBRARY_PATH"] = str(lib)
     cargo = sp.check_output([args.cargo, "--version"], text=True).strip()
     modes = ("compressed-final", "native-final")
+    direct = None
     if cargo.split()[1] == "1.100.0":
         modes += ("units",)
+        direct = PackageProbe(args, root, store, env)
     records = {key: [] for key in modes}
     paths = {}
 
@@ -110,12 +113,14 @@ def exercise(args, root):
                     steps = [(None, "fixed", 3), ("fourth", "fourth", 4), (None, "fourth", 4)]
                 for step in steps:
                     command(mode, "build", *step)
+            if direct:
+                direct.exercise(first)
             checkpoint("checkpoint")
         finally:
             checkpoint("eject")
         checkpoint("verify")
     return dict(verified=True, engine=config["engine"], engine_build=config["engine_build"],
-                cargo=cargo, records=records)
+                cargo=cargo, records=records, direct=direct.result() if direct else None)
 
 
 def main():

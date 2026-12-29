@@ -1,3 +1,4 @@
+import SmartDiskEngine
 import SwiftUI
 
 /// A language-specific volume offers only its own tool. Generic build volumes
@@ -11,7 +12,7 @@ struct LanguageCachePlan: Equatable {
     }
 
     enum Scope: String, CaseIterable {
-        case build = "Build only", downloads = "Downloads only", both = "Both"
+        case build = "Build only", downloads = "Downloads only", both = "Both", package = "Dependencies"
     }
 
     let profile: String
@@ -23,7 +24,9 @@ struct LanguageCachePlan: Equatable {
             guard profile != "builds" else { return nil }
             return tool == .go ? .both : .build
         }
-        set { selectedScope = newValue }
+        set {
+            if newValue != .package || tool == .rust { selectedScope = newValue }
+        }
     }
 
     init?(profile: String, tool: Tool? = nil) {
@@ -38,12 +41,13 @@ struct LanguageCachePlan: Equatable {
 
     var flags: String? {
         guard let scope else { return nil }
-        let value: String = switch scope {
-        case .build: "build"
-        case .downloads: tool == .go ? "modules" : "home"
-        case .both: "both"
+        let option = "--\(tool.rawValue)-caches"
+        return switch scope {
+        case .build: "\(option) build"
+        case .downloads: "\(option) \(tool == .go ? "modules" : "home")"
+        case .both: "\(option) both"
+        case .package: "--rust-package-dir auto"
         }
-        return "--\(tool.rawValue)-caches \(value)"
     }
 
     /// An unflagged rule can pick a different language or redirect Go downloads
@@ -54,10 +58,15 @@ struct LanguageCachePlan: Equatable {
         return selected
     }
 
-    func command(helper: String, store: String, useRules: Bool) -> String {
+    func command(helper: String, store: String, useRules: Bool, package: String = "", binary: String = "") -> String? {
         let prefix = useRules
             ? VolumeLocation.buildPrefix(helper: helper, artifact: tool.artifact, caches: forRules)
             : VolumeLocation.runPrefix(helper: helper, store: store, caches: self)
+        if scope == .package {
+            let name = binary.isEmpty ? package : binary
+            guard CargoPackageBuild.validName(package), CargoPackageBuild.validName(name) else { return nil }
+            return "\(prefix) \"$(rustup which cargo)\" build --offline --locked --package \(package) --bin \(name) --jobs 4"
+        }
         return "\(prefix) \(tool.command)"
     }
 
@@ -77,6 +86,8 @@ struct LanguageCachePlan: Equatable {
             "Cargo keeps build outputs in their usual location."
         case (.rust, .build?), (.rust, .both?):
             "Each checkout gets separate output and intermediate folders (CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR)."
+        case (_, .package?):
+            "Keep dependency builds compressed. The selected package and final target stay in ~/Library/Caches, outside the volume usage above. Requires Cargo 1.100.0 and local dependencies."
         }
     }
 }
@@ -86,6 +97,8 @@ struct LanguageCacheControls: View {
     let volume: VolumeStatus
     @Binding var choice: LanguageCachePlan?
     @Binding var useRules: Bool
+    @State private var packageName = ""
+    @State private var binaryName = ""
 
     private var active: LanguageCachePlan? {
         let plan = choice?.profile == volume.id ? choice : LanguageCachePlan(profile: volume.id)
@@ -116,13 +129,22 @@ struct LanguageCacheControls: View {
                         if plan.profile == "builds" && !useRules {
                             Text("Default").tag(nil as LanguageCachePlan.Scope?)
                         }
-                        ForEach(LanguageCachePlan.Scope.allCases, id: \.self) { scope in
+                        ForEach(LanguageCachePlan.Scope.allCases.filter { plan.tool == .rust || $0 != .package }, id: \.self) { scope in
                             Text(scope.rawValue).tag(Optional(scope))
                         }
                     }
                     .fixedSize()
                 }
                 Text(plan.guidance).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if plan.scope == .package {
+                    HStack {
+                        Text("Package")
+                        TextField("my-app", text: $packageName).accessibilityLabel("Cargo package")
+                        Text("Binary")
+                        TextField("Same as package", text: $binaryName).accessibilityLabel("Cargo binary")
+                    }
+                    .textFieldStyle(.roundedBorder)
+                }
                 if plan.isolatesCargoHome {
                     Label {
                         Text("The isolated CARGO_HOME starts empty. Projects share registry and Git downloads here. Existing global Cargo settings and credentials aren’t copied, and dependencies may download again.")
@@ -137,12 +159,17 @@ struct LanguageCacheControls: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 if let helper = VolumeClient().executable {
-                    let command = plan.command(helper: helper.path, store: volume.path, useRules: useRules)
-                    HStack {
-                        Text(command).font(.system(.callout, design: .monospaced))
-                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                        CopyButton(label: "Copy command", value: command).id(command)
+                    if let command = plan.command(helper: helper.path, store: volume.path, useRules: useRules,
+                                                  package: packageName, binary: binaryName) {
+                        HStack {
+                            Text(command).font(.system(.callout, design: .monospaced))
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            CopyButton(label: "Copy command", value: command).id(command)
+                        }
+                    } else {
+                        Text("Enter the Cargo package name. Use letters, digits, hyphens and underscores. Start with a letter or underscore.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 let folder = plan.tool == .rust ? "project root" : "Go module folder"

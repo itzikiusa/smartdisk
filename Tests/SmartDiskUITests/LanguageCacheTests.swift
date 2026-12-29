@@ -5,6 +5,27 @@ import XCTest
 @testable import SmartDisk
 
 final class LanguageCacheTests: XCTestCase {
+    func testNativePackageUsesOnlyValidatedNamesAndASeparateCache() throws {
+        for profile in ["rust", "builds"] {
+            var plan = try XCTUnwrap(LanguageCachePlan(profile: profile, tool: .rust))
+            plan.scope = .package
+            XCTAssertEqual(plan.flags, "--rust-package-dir auto")
+            XCTAssertFalse(plan.isolatesCargoHome)
+            XCTAssertEqual(plan.command(helper: "helper", store: "/Store", useRules: false, package: "app-1"),
+                           #"'helper' run '/Store' --rust-package-dir auto -- "$(rustup which cargo)" build --offline --locked --package app-1 --bin app-1 --jobs 4"#)
+            XCTAssertEqual(plan.command(helper: "helper", store: "/Store", useRules: true, package: "app", binary: "app_cli"),
+                           #"'helper' run-build --saved 'target/example.rlib' --rust-package-dir auto -- "$(rustup which cargo)" build --offline --locked --package app --bin app_cli --jobs 4"#)
+            XCTAssertNil(plan.command(helper: "helper", store: "/Store", useRules: false))
+            for bad in ["-bin", "a b", "$command", "a;ls", "$(echo)", "'quote", "a/b", "x\ny"] {
+                XCTAssertNil(plan.command(helper: "helper", store: "/", useRules: false, package: bad))
+                XCTAssertNil(plan.command(helper: "helper", store: "/", useRules: true, package: "test", binary: bad))
+            }
+        }
+        var go = try XCTUnwrap(LanguageCachePlan(profile: "go"))
+        go.scope = .package
+        XCTAssertEqual(go.scope, .both)
+    }
+
     func testDedicatedVolumesUseTheLanguageDefaultsAndQuotePaths() throws {
         let go = try XCTUnwrap(LanguageCachePlan(profile: "go"))
         XCTAssertEqual(go.scope, .both)

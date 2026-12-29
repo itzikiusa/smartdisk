@@ -24,6 +24,7 @@ You can turn deduplication off for a volume in **New volume** or pass `--dedup o
 | Rust default or `--rust-caches build` | Separate Cargo output and intermediate folders per checkout | Unchanged |
 | `--rust-caches home` | Unchanged | One separate, shared Cargo home |
 | `--rust-caches both` | Separate Cargo output and intermediate folders per checkout | One separate, shared Cargo home |
+| `--rust-package-dir auto` | Intermediates except the selected package's unit directory | Unchanged |
 | General builds default | Go build cache plus Cargo output and intermediates | Unchanged |
 
 Each language option also works with a general builds volume. It affects only that language. Using a Go option on a Rust volume, a Rust option on a Go volume, or two options together stops the command before it runs. All commands also get `SMARTDISK_VOLUME`.
@@ -68,9 +69,30 @@ To have [general rules and folder overrides](RULES.md) choose the mounted volume
 "$tool" run-build --saved target/example.rlib --rust-caches build -- cargo build
 ```
 
+## Keep a frequently linked Rust package on native APFS
+
+Choose **Cargo → Dependencies** in the mounted volume, enter the package and optionally its binary name, and copy the command. Use this experimental placement with a trusted project, local dependencies, a lockfile, and **Cargo and rustc 1.100.0**. A large executable can be written more than once while linking and stripping. Leaving the active package on native storage avoids sending these writes through compression.
+
+Run the command from the same project root on every build. Replace `my-app` with the actual names. For a folder override, use the second form.
+
+```sh
+"$tool" run "$rust_store" --rust-package-dir auto -- "$(rustup which cargo)" \
+  build --offline --locked --package my-app --bin my-app --jobs 4
+"$tool" run-build --saved target/example.rlib --rust-package-dir auto -- "$(rustup which cargo)" \
+  build --offline --locked --package my-app --bin my-app --jobs 4
+```
+
+The first run creates two dedicated folders. The helper launches Cargo directly, then flushes the compressed cache. Before it prints the verified native target path on stderr, it checks the folder pairing and output identities. It verifies that the internal and public binaries share an inode or a complete APFS data stream, or compares their contents byte for byte. A failed flush or verification makes the command fail even if Cargo succeeded. An older binary can survive a failed compile. Check the exit code before using a binary.
+
+- **Native APFS** holds the public Cargo target and units with the selected package name. `auto` uses a private per-checkout directory in `~/Library/Caches`. You can instead supply an absolute path to a new directory under a user-owned parent on the same host drive as the store, outside the checkout and store.
+- **SmartDisk** holds the other build intermediates. A private symlink redirects the one package directory. This relies on [Cargo's internal layout](https://doc.rust-lang.org/cargo/reference/build-cache.html), so the helper checks the toolchain before creating a session. Use `--rust-caches build` with other versions.
+- **Space accounting** needs both locations. The app's volume usage, offline verification and exported image cover only the SmartDisk side. The [whole-command benchmark](../bench/real/COMMANDS.md) includes the retained native files and separately compares the two executable outputs.
+
+Use simple ASCII package and binary names, the default debug layout, and an explicit job count from 1 to 8. The only additional supported flag is `--message-format=json`. Remove inherited target or build directory overrides, Rust flags and compiler wrappers from the command environment. The launcher checks directory ownership, identities, the managed link, the paired session files and the compiler configuration. A conflicting launch, changed configuration or incomplete session can stop a build. Keep the two folders for inspection and use a fresh native directory to start over. Avoid using `cargo clean` or an unrelated Cargo invocation on these output roots.
+
 ## Check the space saved
 
-Run `checkpoint` after a build to flush the backing store. Close active processes, eject and verify. Repeat for any other volume you mounted.
+Ordinary `run` and `run-build` commands hand control to the child process. Its exit status alone cannot tell you whether the filesystem had a deferred write error. Run `checkpoint` after a build to flush the backing store and check for prior failures. The package mode above already includes this step. Close active processes, eject and verify. Repeat for any other volume you mounted.
 
 ```sh
 "$tool" checkpoint "$go_store"

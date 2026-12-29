@@ -104,6 +104,33 @@ func runCommand(_ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>,
         try environment(key, mount + "/" + relative)
     }
     signal(SIGPIPE, SIG_DFL)
+    if let package = caches.packageDirectory {
+        var args: [String] = []
+        while let value = argv[args.count] {
+            guard let argument = String(validatingCString: value) else { throw Problem(usage) }
+            args.append(argument)
+        }
+        let request = try CargoPackageBuild(command: args)
+        let result = try request.withCache(directory: package, project: cwd, mount: mount) { settings in
+            for (key, value) in settings { try environment(key, value) }
+            let status = sd_run_cargo(argv)
+            guard status >= 0 else { throw Problem("Could not run Cargo (\(String(cString: strerror(errno)))).") }
+            // APFS can report deferred write errors after Cargo exits. Flush
+            // the pinned volume before accepting a new native receipt.
+            guard chdir(workspace.root.path) == 0 else { throw Problem("Cannot reopen the volume folder.") }
+            let flushed = try JSONDecoder().decode(Snapshot.self, from: control(workspace.root, 2))
+            if let error = flushed.storage_error { throw Problem(error) }
+            guard flushed.mounted, !flushed.cleanup_pending, flushed.path == snapshot.path,
+                  flushed.metrics?.errors == 0, chdir(cwd) == 0 else {
+                throw Problem("Could not confirm the build cache was saved. Check the volume before reuse.")
+            }
+            return status
+        }
+        if result == 0, let path = getenv("CARGO_TARGET_DIR") {
+            FileHandle.standardError.write(Data("Verified native target \(String(cString: path))\n".utf8))
+        }
+        exit(result)
+    }
     execvp(program, argv)
     let error = errno
     throw Problem("Could not run \(String(cString: program)) (\(String(cString: strerror(error)))).")
