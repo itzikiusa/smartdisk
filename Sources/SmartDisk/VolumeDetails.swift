@@ -203,7 +203,7 @@ private struct DiskUsage: View {
             }
             HStack {
                 Text([state.codecTitle, state.blockBytes.map { "\(format($0)) blocks" },
-                      state.sharedBlocks == true ? "Deduplication on" : nil].compactMap { $0 }.joined(separator: " · "))
+                      state.sharedBlocks.map { $0 ? "Deduplication on" : "Deduplication off" }].compactMap { $0 }.joined(separator: " · "))
                 Spacer()
                 if let available = state.hostAvailableBytes {
                     Text("\(format(available)) free on storage disk")

@@ -146,7 +146,6 @@ public struct Inspector: Sendable {
         let selected = registry.extensions.filter { enabled.contains($0.id) }
         guard !selected.isEmpty else { throw InspectionError.noSelection }
         let match = try rules.matcher(enabled: enabled, registry: registry)
-        let sharing = Dictionary(uniqueKeysWithValues: selected.map { ($0.id, $0.sharesBlocks) })
         var report = Report(extensions: Dictionary(uniqueKeysWithValues: selected.map { ($0.id, Totals()) }))
         report.includePolicies = !rules.rules.isEmpty
         var root = stat()
@@ -187,19 +186,22 @@ public struct Inspector: Sendable {
                 report.skipped += 1
                 continue
             }
-            guard info.st_mode & S_IFMT == S_IFREG, let policy = match(file),
-                  let sharesBlocks = sharing[policy.extensionID] else { continue }
+            guard info.st_mode & S_IFMT == S_IFREG, let policy = match(file) else { continue }
             let id = Identity(device: info.st_dev, inode: info.st_ino)
             if info.st_nlink > 1 && seen.contains(id) { report.linked += 1; continue }
             guard !collectManifest || file.path.utf8.starts(with: prefix.utf8) else { throw InspectionError.invalidFolder }
             do {
-                let (counts, digest) = try measure(file, info: info, policy: policy, sharesBlocks: sharesBlocks,
+                let (counts, digest) = try measure(file, info: info, policy: policy,
                                                    collectManifest: collectManifest, index: &index)
                 if info.st_nlink > 1 { seen.insert(id) }
                 report.extensions[policy.extensionID, default: Totals()].addFile(counts)
                 let key = policy.key
                 report.policies[key, default: Totals()].addFile(counts)
-                report.policyDetails[key] = policy
+                // An explicit default and Automatic share one image. Preserve
+                // the explicit choice regardless of enumeration order.
+                if policy.deduplicateOverride != nil || report.policyDetails[key] == nil {
+                    report.policyDetails[key] = policy
+                }
                 if let digest {
                     let relative = String(decoding: file.path.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
                     report.manifest.append(InspectedFile(relativePath: relative,
@@ -218,7 +220,7 @@ public struct Inspector: Sendable {
         return report
     }
 
-    private func measure(_ file: URL, info: stat, policy: StoragePolicy, sharesBlocks: Bool,
+    private func measure(_ file: URL, info: stat, policy: StoragePolicy,
                          collectManifest: Bool, index: inout BlockIndex) throws -> (Totals, Data?) {
         let fd = Darwin.open(file.path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { throw CocoaError(.fileReadUnknown) }
@@ -243,7 +245,7 @@ public struct Inspector: Sendable {
             result.logical += Int64(length)
             digest?.update(data: chunk)
             if chunk.allSatisfy({ $0 == 0 }) { continue }
-            if sharesBlocks {
+            if policy.deduplicate {
                 let hash = SHA256.hash(data: chunk)
                 if index.contains(hash, for: policy) || pending.contains(hash) {
                     result.repeated += Int64(length)

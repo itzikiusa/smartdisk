@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <time.h>
 #include <unistd.h>
 
 int sdi_sql_error(int rc) {
@@ -264,7 +265,9 @@ int sdi_open(const char *path, SDImageStore **out) { return open_store(path, NUL
 
 int sdi_close(SDImageStore *s) {
     if (!s) return EINVAL;
+    pthread_mutex_lock(&s->mutex);
     int error = sdi_finish_batch(s);
+    pthread_mutex_unlock(&s->mutex);
     for (size_t i = 0; i < STATEMENT_COUNT; i++) sqlite3_finalize(s->statements[i]);
     int rc = sqlite3_close(s->db);
     close(s->host_fd);
@@ -338,10 +341,8 @@ int sdi_check_manifest(SDImageStore *s) {
     return error;
 }
 
-int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t capacity) {
-    if (!context || ((SDCallback *)(uintptr_t)context)->encoder) return -1;
-    SDImageStore *s = (SDImageStore *)(uintptr_t)context;
-    if (!s || !dst || capacity < s->config.block_size || slot >= s->config.capacity / s->config.block_size) return -1;
+static int32_t fetch_locked(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t capacity) {
+    if (!dst || capacity < s->config.block_size || slot >= s->config.capacity / s->config.block_size) return -1;
     sqlite3_stmt *st = s->statements[FETCH];
     int rc = sqlite3_bind_int64(st, 1, (sqlite3_int64)slot);
     if (rc == SQLITE_OK) rc = sqlite3_step(st);
@@ -369,9 +370,18 @@ int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t cap
     return finish(st, n);
 }
 
-int32_t sdi_save_block(SDImageStore *s, uint64_t slot, const uint8_t *data, size_t length,
-                       const SDHash *precomputed) {
-    if (!s || (!data && length) || length > s->config.block_size ||
+int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t capacity) {
+    if (!context || ((SDCallback *)(uintptr_t)context)->encoder) return -1;
+    SDImageStore *s = (SDImageStore *)(uintptr_t)context;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    int32_t result = fetch_locked(s, slot, dst, capacity);
+    s->counters.fetch_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    return result;
+}
+
+static int32_t save_locked(SDImageStore *s, uint64_t slot, const uint8_t *data, size_t length,
+                           const SDHash *precomputed) {
+    if ((!data && length) || length > s->config.block_size ||
         slot >= s->config.capacity / s->config.block_size || sqlite3_get_autocommit(s->db)) return 0;
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
     sqlite3_stmt *old = s->statements[OLD_SEAL];
@@ -423,4 +433,15 @@ int32_t sdi_save_block(SDImageStore *s, uint64_t slot, const uint8_t *data, size
     if (rc != SQLITE_DONE) { s->callback_error = sdi_sql_error(rc); return 0; }
     mark_allocated(s, slot, length != 0);
     return 1;
+}
+
+int32_t sdi_save_block(SDImageStore *s, uint64_t slot, const uint8_t *data, size_t length,
+                       const SDHash *precomputed) {
+    if (!s) return 0;
+    // The serial callback includes SQL and its hashes. Digests precomputed
+    // concurrently by encoder lanes belong to the enclosing encode interval.
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    int32_t result = save_locked(s, slot, data, length, precomputed);
+    s->counters.save_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    return result;
 }

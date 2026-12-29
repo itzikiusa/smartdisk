@@ -6,7 +6,7 @@ extension VolumeStatus {
     func accepts(_ policy: StoragePolicy) -> Bool {
         accessible && verificationRequired != true && id == policy.extensionID &&
             codec == policy.codec.name && blockBytes == Int64(policy.blockBytes) &&
-            sharedBlocks == SmartDiskExtensions.all.first { $0.id == policy.extensionID }?.sharesBlocks
+            sharedBlocks == policy.deduplicate && SmartDiskExtensions.all.contains { $0.id == policy.extensionID }
     }
 }
 
@@ -25,7 +25,7 @@ struct CopyClient: Sendable {
         try Task.checkCancellation()
         let status = try await helper.run(.status, in: store)
         guard status.accepts(policy) else {
-            throw VolumeError(message: "Mount a volume with the same extension, codec and block size.")
+            throw VolumeError(message: "Match the extension, codec, block size and deduplication setting of the mounted volume.")
         }
         let input = try Self.physicalDirectory(source)
         let fd = open(status.mountpoint, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW_ANY)

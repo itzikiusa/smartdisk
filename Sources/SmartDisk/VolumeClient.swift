@@ -57,7 +57,7 @@ struct VolumeStatus: Decodable, Sendable {
 }
 
 enum VolumeAction: Sendable {
-    case create(extensionID: String, gib: Int, codec: Codec? = nil, blockKiB: Int? = nil)
+    case create(extensionID: String, gib: Int, codec: Codec? = nil, blockKiB: Int? = nil, deduplicate: Bool? = nil)
     case status
     case checkpoint
     case mount
@@ -67,10 +67,11 @@ enum VolumeAction: Sendable {
 
     func arguments(path: String) -> [String] {
         switch self {
-        case let .create(id, size, codec, blockKiB):
+        case let .create(id, size, codec, blockKiB, deduplicate):
             var args = ["create", path, id, String(size)]
             if let codec { args += ["--codec", codec.name] }
             if let blockKiB { args += ["--block-kib", String(blockKiB)] }
+            if let deduplicate { args += ["--dedup", deduplicate ? "on" : "off"] }
             return args
         case .status: return ["status", path]
         case .checkpoint: return ["checkpoint", path]
@@ -113,7 +114,7 @@ struct VolumeClient: Sendable {
         guard store.isFileURL, store.path != "/" else {
             throw VolumeError(message: "Choose a local SmartDisk folder.")
         }
-        if case let .create(_, _, codec, blockKiB) = action {
+        if case let .create(_, _, codec, blockKiB, _) = action {
             if let codec, !codec.isAvailable {
                 throw VolumeError(message: "\(codec.title) is unavailable on this Mac. Choose another codec.")
             }

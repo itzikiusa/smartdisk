@@ -60,14 +60,15 @@ func runBuild(_ args: [String], engine: String) throws -> Never {
         guard workspace.profile.id == plan.policy.extensionID,
               workspace.config.policy == UInt32(plan.policy.codec.rawValue),
               Int(workspace.config.block_size) == plan.policy.blockBytes,
-              (workspace.config.shared != 0) == workspace.profile.sharesBlocks else { continue }
+              (workspace.config.shared != 0) == plan.policy.deduplicate else { continue }
         guard selected == nil else {
             throw Problem("Multiple mounted build volumes match. Use run with a specific storage folder.")
         }
         selected = workspace
     }
     guard let selected else {
-        throw Problem("Mount a \(plan.policy.extensionID) volume using \(plan.policy.codec.title) and \(plan.policy.blockBytes / 1024) KiB blocks.")
+        let mode = plan.policy.deduplicate ? "on" : "off"
+        throw Problem("Mount a \(plan.policy.extensionID) volume using \(plan.policy.codec.title), \(plan.policy.blockBytes / 1024) KiB blocks and deduplication \(mode).")
     }
     guard chdir(selected.root.path) == 0 else { throw Problem("Cannot open the volume folder.") }
     try runCommand(CommandLine.unsafeArgv.advanced(by: separator + 2), workspace: selected, cwd: original, caches: caches)

@@ -179,6 +179,8 @@ struct InspectorView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(policy.extensionID.capitalized) · \(policy.codec.title) · \(policy.blockBytes / 1024) KiB")
+                            Text(policy.deduplicate ? "Deduplication on" : "Deduplication off")
+                                .font(.callout).foregroundStyle(.secondary)
                             Text("\(totals.files) files · \(bytes(totals.logical)) → \(bytes(totals.payload))")
                                 .font(.callout).foregroundStyle(.secondary)
                         }

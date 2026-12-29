@@ -1,4 +1,4 @@
-// Compress independent full blocks concurrently on build volumes. SQLite,
+// Compress independent full blocks concurrently on large-block volumes. SQLite,
 // block identity, rollback, error reporting and all barriers stay on the
 // calling thread. Nothing can be acknowledged before every lane completes.
 #include "Internal.h"
@@ -47,7 +47,8 @@ static int serial(SDImageStore *s, uint64_t off, const uint8_t *src, size_t leng
 
 int sdi_encode_request(SDImageStore *s, uint64_t off, const uint8_t *src, size_t length) {
     size_t size = s->config.block_size;
-    if (!s->config.shared || !s->config.policy || size < 32768 || length < 2 * size)
+    // Keep codec parallelism identical when comparing sharing on and off.
+    if (!s->config.policy || size < 32768 || length < 2 * size)
         return serial(s, off, src, length);
     size_t prefix = (size - off % size) % size;
     if (length - prefix < 2 * size) return serial(s, off, src, length);

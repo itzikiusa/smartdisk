@@ -41,7 +41,7 @@ struct NewVolumeView: View {
     private var valid: Bool { VolumeLocation.validName(name) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
                 Image(systemName: "externaldrive.badge.plus")
                     .font(.system(size: 30)).foregroundStyle(.tint)
@@ -52,7 +52,7 @@ struct NewVolumeView: View {
                 }
             }
 
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 15) {
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 12) {
                 GridRow(alignment: .firstTextBaseline) {
                     Text("Extension").gridColumnAlignment(.trailing)
                     VStack(alignment: .leading, spacing: 8) {
@@ -78,6 +78,10 @@ struct NewVolumeView: View {
                 GridRow(alignment: .firstTextBaseline) {
                     Text("Codec")
                     compressionSettings
+                }
+                GridRow(alignment: .firstTextBaseline) {
+                    Text("Deduplication")
+                    DeduplicationPicker(selection: $settings.deduplicate, defaultValue: settings.choice?.sharesBlocks)
                 }
                 GridRow(alignment: .firstTextBaseline) {
                     Text("Name")
@@ -131,7 +135,8 @@ struct NewVolumeView: View {
                 Spacer()
                 Button("Create and mount") {
                     library.create(in: folder, name: name, extensionID: extensionID, gib: size,
-                                   codec: settings.codec, blockKiB: settings.blockKiB)
+                                   codec: settings.codec, blockKiB: settings.blockKiB,
+                                   deduplicate: settings.deduplicate)
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .disabled(!settings.supported || !valid || !isEnabled.wrappedValue)
@@ -178,9 +183,6 @@ struct NewVolumeView: View {
                     } else {
                         Text("Smaller blocks reduce work for small edits. Larger blocks may compress better.")
                         Text("SmartDisk skips all-zero blocks. Blocks that don’t shrink stay uncompressed.")
-                    }
-                    if settings.choice?.sharesBlocks == true {
-                        Text("Identical blocks share storage within this volume.")
                     }
                 }
             }

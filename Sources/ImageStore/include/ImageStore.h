@@ -26,6 +26,14 @@ typedef struct SDISharing {
 typedef struct {
     uint64_t reads, writes, read_bytes, written_bytes, syncs, commits, errors;
     int32_t last_error, fatal_error;
+    // Cumulative monotonic wall time inside the store lock, including failed
+    // attempts. Offline verification and export also perform block reads.
+    // Read-side storage = fetch_ns - write_fetch_ns.
+    // Write-side engine and dispatch = encode_ns - save_ns - write_fetch_ns.
+    // Total timed work = read_ns + write_ns + commit_ns - write_commit_ns
+    //                  + checkpoint_ns. Automatic checkpoints are in commit_ns.
+    uint64_t read_ns, write_ns, commit_ns, save_ns, fetch_ns;
+    uint64_t write_fetch_ns, encode_ns, checkpoint_ns, write_commit_ns;
 } SDImageCounters;
 const char *sdi_engine(void);
 const char *sdi_revision(void);

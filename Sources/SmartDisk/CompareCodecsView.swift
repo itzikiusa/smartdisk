@@ -42,7 +42,8 @@ struct CompareCodecsView: View {
               let selected, selected.isAvailable, result.rows.contains(where: { $0.codec == selected }),
               SmartDiskExtensions.all.contains(where: { $0.id == group.policy.extensionID && $0.volumeID != nil })
         else { return nil }
-        return StoragePolicy(extensionID: group.policy.extensionID, codec: selected, blockBytes: request.blockKiB * 1024)
+        return StoragePolicy(extensionID: group.policy.extensionID, codec: selected, blockBytes: request.blockKiB * 1024,
+                             deduplicate: group.policy.deduplicateOverride)
     }
 
     var body: some View {

@@ -10,6 +10,7 @@ import VolumeSupport
 struct VolumeOptions {
     var codec: Codec?
     var blockBytes: UInt32?
+    var deduplicate: Bool?
 
     init(_ flags: ArraySlice<String>) throws {
         var values = flags.makeIterator()
@@ -27,6 +28,11 @@ struct VolumeOptions {
                     throw Problem("Choose 4, 8, 16, 32, 64 or 128 KiB.")
                 }
                 blockBytes = kib * 1024
+            case "--dedup" where deduplicate == nil:
+                guard argument == "on" || argument == "off" else {
+                    throw Problem("Choose --dedup on or --dedup off.")
+                }
+                deduplicate = argument == "on"
             default: throw Problem(usage)
             }
         }
@@ -44,6 +50,10 @@ struct VolumeMetrics: Codable {
     // commands issued to a volume still served by an earlier build.
     let heap_bytes_in_use, heap_blocks_in_use, heap_bytes_allocated: UInt64?
     let reads, writes, read_bytes, written_bytes, syncs, commits, errors: UInt64
+    // Cumulative uptime, with nesting described by SDImageCounters. Older
+    // mounted helpers omit these keys, distinct from a zero-duration sample.
+    let read_ns, write_ns, commit_ns, save_ns, fetch_ns: UInt64?
+    let write_fetch_ns, encode_ns, checkpoint_ns, write_commit_ns: UInt64?
 
     init?(_ backend: OpaquePointer?) {
         guard let backend else { return nil }
@@ -66,6 +76,15 @@ struct VolumeMetrics: Codable {
         syncs = counters.syncs
         commits = counters.commits
         errors = counters.errors
+        read_ns = counters.read_ns
+        write_ns = counters.write_ns
+        commit_ns = counters.commit_ns
+        save_ns = counters.save_ns
+        fetch_ns = counters.fetch_ns
+        write_fetch_ns = counters.write_fetch_ns
+        encode_ns = counters.encode_ns
+        checkpoint_ns = counters.checkpoint_ns
+        write_commit_ns = counters.write_commit_ns
     }
 }
 
@@ -178,7 +197,7 @@ struct Workspace {
         let config = SDImageConfig(
             capacity: gib << 30, block_size: options.blockBytes ?? UInt32(profile.blockBytes),
             policy: UInt32((options.codec ?? profile.codec).rawValue),
-            shared: profile.sharesBlocks ? 1 : 0, profile: number)
+            shared: (options.deduplicate ?? profile.sharesBlocks) ? 1 : 0, profile: number)
         let seed = staging.appendingPathComponent("seed.raw")
         try DiskTool.run(["image", "create", "blank", "--format", "RAW", "--fs", "APFS",
                           "--size", "\(gib)GiB", "--volumeName", "SmartDisk-\(id)", seed.path])

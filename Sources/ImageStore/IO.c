@@ -4,6 +4,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#include <time.h>
 #include <unistd.h>
 
 const char *sdi_engine(void) {
@@ -46,8 +47,10 @@ static int batch_state(SDImageStore *s, int error) {
 int sdi_finish_batch(SDImageStore *s) {
     int error = batch_state(s, 0);
     if (error || sqlite3_get_autocommit(s->db)) return error;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (s->dirty) error = sdi_save_manifest(s);
     if (!error) error = sdi_exec(s->db, "COMMIT");
+    s->counters.commit_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     if (error) return s->fatal = error;
     if (s->dirty) s->counters.commits++;
     s->committed = s->manifest;
@@ -70,7 +73,11 @@ int sdi_checkpoint(SDImageStore *s) {
     if (!s) return EINVAL;
     pthread_mutex_lock(&s->mutex);
     int error = sdi_finish_batch(s);
-    if (!error) error = sdi_sql_error(sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL));
+    if (!error) {
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        error = sdi_sql_error(sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL));
+        s->counters.checkpoint_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    }
     if (error && error != EBUSY) note_error(s, error);
     pthread_mutex_unlock(&s->mutex);
     return error;
@@ -82,12 +89,16 @@ static bool valid_range(SDImageStore *s, uint64_t offset, const void *buffer, si
 }
 
 int sdi_read_locked(SDImageStore *s, uint64_t off, void *dst, size_t size) {
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     int error = batch_state(s, 0);
-    if (error) return error;
-    s->callback_error = 0;
-    int ok = sd_buffered_read(&s->buffers, (uintptr_t)s, s->config.capacity, s->config.block_size,
-                              off, dst, size, s->config.policy);
-    return batch_state(s, ok == 1 ? 0 : (s->callback_error ? s->callback_error : EIO));
+    if (!error) {
+        s->callback_error = 0;
+        int ok = sd_buffered_read(&s->buffers, (uintptr_t)s, s->config.capacity, s->config.block_size,
+                                  off, dst, size, s->config.policy);
+        error = batch_state(s, ok == 1 ? 0 : (s->callback_error ? s->callback_error : EIO));
+    }
+    s->counters.read_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    return error;
 }
 
 int sdi_read(void *context, uint64_t offset, void *dst, size_t length) {
@@ -130,7 +141,13 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
     memcpy(before, s->allocated + first, bytes);
     SDHash previous = s->manifest;
     s->callback_error = 0;
+    // The enclosing interval counts parallel lanes once. Only the serial
+    // caller can fetch a partial block or save a result to SQLite.
+    uint64_t fetched = s->counters.fetch_ns;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     int ok = sdi_encode_request(s, offset, src, length);
+    s->counters.encode_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    s->counters.write_fetch_ns += s->counters.fetch_ns - fetched;
     if (ok != 1) memcpy(s->allocated + first, before, bytes);
     if (before != local) free(before);
     if (ok != 1) {
@@ -151,7 +168,11 @@ int sdi_write(void *context, uint64_t offset, const void *src, size_t length) {
     if (!valid_range(s, offset, src, length)) return EINVAL;
     if (!length) return 0;
     pthread_mutex_lock(&s->mutex);
+    uint64_t committed = s->counters.commit_ns;
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     int error = write_locked(s, offset, src, length);
+    s->counters.write_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    s->counters.write_commit_ns += s->counters.commit_ns - committed;
     s->counters.writes++;
     if (error) note_error(s, error);
     else s->counters.written_bytes += length;

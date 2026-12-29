@@ -76,6 +76,7 @@ private enum RuleDocument {
                 entry["extension"] = policy.extensionID
                 entry["codec"] = policy.codec.name
                 entry["blockKiB"] = policy.blockBytes / 1024
+                if let setting = policy.deduplicateOverride { entry["deduplicate"] = setting }
             } else {
                 entry["action"] = "native"
             }
@@ -120,14 +121,22 @@ private enum RuleDocument {
         switch action {
         case "native": policy = nil
         case "volume":
-            allowed.formUnion(["extension", "codec", "blockKiB"])
+            allowed.formUnion(["extension", "codec", "blockKiB", "deduplicate"])
             guard let id = row["extension"] as? String,
                   let name = row["codec"] as? String,
                   let codec = Codec.allCases.first(where: { $0.name == name.lowercased() }),
                   let kib = integer(row["blockKiB"]), (4...128).contains(kib), kib.nonzeroBitCount == 1 else {
                 throw invalid("needs an extension, a supported codec name and a blockKiB value of 4, 8, 16, 32, 64 or 128.")
             }
-            policy = StoragePolicy(extensionID: id, codec: codec, blockBytes: kib * 1024)
+            var deduplicate: Bool?
+            if let value = row["deduplicate"] {
+                // NSNumber also bridges 0 and 1 to Bool. Only true/false are valid.
+                guard let boolean = value as? NSNumber, CFGetTypeID(boolean) == CFBooleanGetTypeID() else {
+                    throw invalid("needs true or false for deduplicate.")
+                }
+                deduplicate = boolean.boolValue
+            }
+            policy = StoragePolicy(extensionID: id, codec: codec, blockBytes: kib * 1024, deduplicate: deduplicate)
         default: throw invalid("needs an action of native or volume.")
         }
         guard Set(row.keys).isSubset(of: allowed) else {

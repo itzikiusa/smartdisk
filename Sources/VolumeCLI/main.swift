@@ -7,6 +7,7 @@ import VolumeSupport
 let usage = """
 Usage: smartdisk-volume create FOLDER (development|builds|databases|go|rust) SIZE_GiB
               [--codec lz4|lzbitmap|lzfse|lzmesh|lzraven|raw] [--block-kib 4|8|16|32|64|128]
+              [--dedup on|off]
        smartdisk-volume (mount|status|checkpoint|eject|verify|compact) FOLDER
        smartdisk-volume export FOLDER NEW_IMAGE.raw
        smartdisk-volume run FOLDER [CACHE_OPTION] -- COMMAND [ARG ...]

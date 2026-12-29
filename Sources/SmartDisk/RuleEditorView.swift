@@ -19,6 +19,7 @@ struct StorageRuleDraft: Identifiable, Equatable {
     var extensionID: String
     var codec = Codec.lz4
     var blockBytes = 64 * 1024
+    var deduplicate: Bool?
     var enableOnSave = false
 
     init(preference: String, folder: String? = nil, rule: StorageRule? = nil, example: Example? = nil) {
@@ -34,6 +35,7 @@ struct StorageRuleDraft: Identifiable, Equatable {
             extensionID = policy.extensionID
             codec = policy.codec
             blockBytes = policy.blockBytes
+            deduplicate = policy.deduplicateOverride
         } else {
             selectExtension(extensionID)
         }
@@ -62,6 +64,7 @@ struct StorageRuleDraft: Identifiable, Equatable {
         extensionID = id
         codec = profile.codec
         blockBytes = profile.blockBytes
+        deduplicate = nil
         enableOnSave = false
     }
 
@@ -75,7 +78,8 @@ struct StorageRuleDraft: Identifiable, Equatable {
     }
 
     func applying(to current: StorageRules) throws -> StorageRules {
-        let policy = usesVolume ? StoragePolicy(extensionID: extensionID, codec: codec, blockBytes: blockBytes) : nil
+        let policy = usesVolume ? StoragePolicy(extensionID: extensionID, codec: codec, blockBytes: blockBytes,
+                                                deduplicate: deduplicate) : nil
         let updated = StorageRule(id: id, folder: folder, patterns: suffixes, policy: policy)
         var entries = current.rules
         if editing {
@@ -113,9 +117,9 @@ struct RuleEditorView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Text(draft.editing ? "Edit rule" : "Add rule").font(.title2.bold())
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 15) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
                 GridRow {
                     Text("Apply in").gridColumnAlignment(.trailing)
                     HStack {
@@ -202,9 +206,7 @@ struct RuleEditorView: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 } else {
-                    let shared = SmartDiskExtensions.all.first { $0.id == draft.extensionID }?.sharesBlocks == true
-                    Text(shared ? "Identical blocks share space across files on this volume." :
-                            "The codec and block size apply to the entire volume.")
+                    Text("The volume must match all three settings below.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -237,6 +239,11 @@ struct RuleEditorView: View {
                 Text("Smaller blocks reduce work for small edits. Larger blocks can compress better.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+        GridRow(alignment: .firstTextBaseline) {
+            Text("Deduplication")
+            DeduplicationPicker(selection: $draft.deduplicate,
+                                defaultValue: SmartDiskExtensions.all.first { $0.id == draft.extensionID }?.sharesBlocks)
         }
     }
 

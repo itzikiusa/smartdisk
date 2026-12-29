@@ -7,10 +7,12 @@ SmartDisk has three extensions for builds. Choose **Go caches** for Go, **Rust c
 Use the command shown in the mounted volume's details, from the project directory. Only that command and its children receive the selected environment variables. Existing caches stay where they are. An ordinary Terminal or IDE build keeps its usual settings unless you run it through the helper or configure its environment yourself.
 
 * **Cache reuse** happens before any blocks need to be stored twice. Go projects can share one build cache and one module cache on the volume. Cargo can reuse one download cache. SmartDisk gives each working directory distinct Cargo output folders so two worktrees can build different versions.
-* **Block deduplication** is always active on these three kinds of volume. When two nonzero blocks have identical encoded contents, the store keeps one payload. Changing one reference leaves the other intact. A block aligned differently on disk, a rebuild with different paths or symbols, and even one changed byte can prevent a match. Zero blocks use no payload.
+* **Block deduplication** is on by default for these three kinds of volume. When two nonzero blocks have identical encoded contents, the store keeps one payload. Changing one reference leaves the other intact. A block aligned differently on disk, a rebuild with different paths or symbols, and even one changed byte can prevent a match. Zero blocks use no payload.
 * **Compression** reduces individual payloads when the encoded block plus its checksum fits in less space. An incompressible block stays raw. The filesystem remains mounted for reads and writes.
 
 Each volume is independent. To share blocks between projects, use the same volume. A cache that already contains only one copy of a dependency has no second copy to deduplicate. Source files and their compressed downloads usually have different bytes.
+
+You can turn deduplication off for a volume in **New volume** or pass `--dedup off` when creating it. Sharing adds index lookups and metadata. If very few blocks repeat, those costs can exceed the space saved. Keep the codec and block size fixed when comparing two fresh volumes. An explicit folder rule can select a different sharing setting from the general rule.
 
 ## Choose the scope
 

@@ -42,7 +42,7 @@ The script signs both helpers first, then the enclosing app, with stable identif
 
 All extensions start disabled. One volume uses one extension, set at creation. Disabling an extension excludes its files from previews and prevents the app from creating or remounting its volumes. You can still eject, verify and export existing volumes. Only the CLI’s explicit `run-build --saved` option reads the matching app’s settings.
 
-**Deduplication runs automatically** on the Go, Rust and general builds volumes. Use a single volume across projects to reuse matching blocks. Choose **Verify** after ejecting to see the number of reused blocks and the encoded payload bytes saved. [See the cache options and actual paths](docs/CACHES.md) before changing Cargo home.
+**Deduplication runs by default** on Go, Rust and general builds volumes. Use a single volume across projects to reuse matching blocks. In **New volume** or **Storage rules**, choose Automatic, On or Off. Choose **Verify** after ejecting to see the number of reused blocks and the encoded payload bytes saved. [See the cache options and actual paths](docs/CACHES.md) before changing Cargo home.
 
 The preview checks folder overrides, then general rules, then built-in extensions in the order databases, enabled language caches, general builds, development. Disabled Go or Rust extensions leave their previous generic builds classification in place. A disabled owner in an explicit rule excludes the file. A wildcard can classify an otherwise unrecognized file. Git metadata, SmartDisk backing folders, other filesystems, symlinks and dataless files are skipped. Hard links count once. The estimator treats files as independent byte streams and tracks up to two million unique build block hashes across policies. Placement, allocation units, metadata, clones, deletion history and database side files affect real disk use.
 
@@ -99,7 +99,7 @@ For rule-based selection, use one of these from the same project root. The examp
 "$tool" export "$store" "$HOME/SmartDisk Recovery.raw"
 ```
 
-A checkpoint asks APFS to flush the volume, then commits and checkpoints the backing database. Use this before measuring physical allocation. To compare settings on fresh volumes, append `--codec lz4|lzbitmap|lzfse|lzmesh|lzraven|raw` or `--block-kib 4|8|16|32|64|128` to the create command with one value for each option. Capacity ranges from 1 to 4096 GiB in the CLI.
+A checkpoint asks APFS to flush the volume, then commits and checkpoints the backing database. Use this before measuring physical allocation. To compare settings on fresh volumes, append `--codec lz4|lzbitmap|lzfse|lzmesh|lzraven|raw`, `--block-kib 4|8|16|32|64|128` or `--dedup on|off` to the create command with one value for each option. Capacity ranges from 1 to 4096 GiB in the CLI.
 
 ## How it works
 

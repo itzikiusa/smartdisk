@@ -2,7 +2,7 @@
 
 Rules tell SmartDisk which files to include in a preview and which volume settings to use for each group. The Mac app and `smartdisk-inspect` use the same JSON document. A scan keeps the rules it started with. Run the preview again after importing or editing a document.
 
-Changing rules leaves source files, existing volumes and shell settings untouched. Each mounted volume has a fixed extension, codec and block size. Files written directly to that volume use those settings regardless of their names.
+Changing rules leaves source files, existing volumes and shell settings untouched. Each mounted volume has a fixed extension, codec, block size and deduplication setting. Files written directly to that volume use those settings regardless of their names.
 
 ## Set rules in the app
 
@@ -71,7 +71,8 @@ Save the following example as `rules.json`. Replace the sample folder with an ab
       "action": "volume",
       "extension": "builds",
       "codec": "lz4",
-      "blockKiB": 32
+      "blockKiB": 32,
+      "deduplicate": false
     },
     {
       "folder": "/Users/yourname/Projects/scratch",
@@ -125,5 +126,6 @@ Use UTF-8 JSON with exactly `version` (the integer `1`) and `rules` (an array). 
 | `extension` | Required for `volume` only. Use a built-in extension ID from the table above. |
 | `codec` | Required for `volume` only. Choose `raw`, `lz4`, `lzfse` or `lzbitmap`. On macOS 27 or later, `lzmesh` and `lzraven` are also available. A `raw` policy still selects a volume. |
 | `blockKiB` | Required for `volume` only. Use the integer 4, 8, 16, 32, 64 or 128. |
+| `deduplicate` | Optional for `volume` only. Use the Boolean `true` or `false` to enable or disable sharing of identical blocks. Omit it for the extension's default. An override that differs from the default adds `-shared` or `-separate` to the policy key. |
 
 Omit unused fields. Unknown fields, duplicate JSON keys, repeated UUIDs and duplicate normalized patterns in the same scope invalidate the whole document. Exported documents can include absolute folder paths, so review them before sharing.

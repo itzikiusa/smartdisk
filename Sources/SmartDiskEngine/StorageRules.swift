@@ -1,19 +1,78 @@
 import Foundation
 import SmartDiskKit
 
-/// Files sharing a mounted image must use the same extension, codec and block size.
+/// A mounted image fixes the extension, codec, block size and deduplication setting.
 public struct StoragePolicy: Codable, Hashable, Sendable {
     public let extensionID: String
     public let codec: Codec
     public let blockBytes: Int
+    public let deduplicate: Bool
 
-    public init(extensionID: String, codec: Codec, blockBytes: Int) {
+    // Keep the requested setting for document round trips and revalidation
+    // against a different registry. Only the effective value identifies a volume.
+    public let deduplicateOverride: Bool?
+    private let defaultSharing: Bool
+    private static let defaults = Dictionary(uniqueKeysWithValues:
+        Registry.standard.extensions.map { ($0.id, $0.sharesBlocks) })
+
+    public init(extensionID: String, codec: Codec, blockBytes: Int, deduplicate: Bool? = nil) {
+        self.init(extensionID: extensionID, codec: codec, blockBytes: blockBytes, deduplicate: deduplicate,
+                  defaultSharing: Self.defaults[extensionID] ?? false)
+    }
+
+    fileprivate init(extensionID: String, codec: Codec, blockBytes: Int, deduplicate: Bool?, defaultSharing: Bool) {
         self.extensionID = extensionID
         self.codec = codec
         self.blockBytes = blockBytes
+        self.defaultSharing = defaultSharing
+        self.deduplicateOverride = deduplicate
+        self.deduplicate = deduplicate ?? defaultSharing
     }
 
-    public var key: String { "\(extensionID)-\(codec.name)-\(blockBytes)" }
+    public var key: String {
+        let base = "\(extensionID)-\(codec.name)-\(blockBytes)"
+        guard deduplicate != defaultSharing else { return base }
+        return base + (deduplicate ? "-shared" : "-separate")
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.extensionID == rhs.extensionID && lhs.codec == rhs.codec
+            && lhs.blockBytes == rhs.blockBytes && lhs.deduplicate == rhs.deduplicate
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(extensionID)
+        hasher.combine(codec)
+        hasher.combine(blockBytes)
+        hasher.combine(deduplicate)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case extensionID, codec, blockBytes, deduplicate, defaultSharing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try fields.decode(String.self, forKey: .extensionID)
+        let requested = fields.contains(.deduplicate) ? try fields.decode(Bool.self, forKey: .deduplicate) : nil
+        let fallback = fields.contains(.defaultSharing) ? try fields.decode(Bool.self, forKey: .defaultSharing)
+                                                       : Self.defaults[id] ?? false
+        try self.init(extensionID: id, codec: fields.decode(Codec.self, forKey: .codec),
+                      blockBytes: fields.decode(Int.self, forKey: .blockBytes),
+                      deduplicate: requested, defaultSharing: fallback)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(extensionID, forKey: .extensionID)
+        try fields.encode(codec, forKey: .codec)
+        try fields.encode(blockBytes, forKey: .blockBytes)
+        try fields.encodeIfPresent(deduplicateOverride, forKey: .deduplicate)
+        // Preserve a custom registry's key and effective value in saved reports.
+        if defaultSharing != (Self.defaults[extensionID] ?? false) {
+            try fields.encode(defaultSharing, forKey: .defaultSharing)
+        }
+    }
 
     fileprivate var isValid: Bool {
         !extensionID.isEmpty && !extensionID.contains("/") && !extensionID.utf8.contains(0)
@@ -35,6 +94,21 @@ public struct StorageRule: Identifiable, Codable, Hashable, Sendable {
         self.folder = folder
         self.patterns = patterns
         self.policy = policy
+    }
+
+    // Rule editing must distinguish an explicit choice from Automatic even
+    // when the two currently select the same physical volume.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.folder == rhs.folder && lhs.patterns == rhs.patterns
+            && lhs.policy == rhs.policy && lhs.policy?.deduplicateOverride == rhs.policy?.deduplicateOverride
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(folder)
+        hasher.combine(patterns)
+        hasher.combine(policy)
+        hasher.combine(policy?.deduplicateOverride)
     }
 }
 
@@ -64,11 +138,15 @@ public struct StorageRules: Codable, Hashable, Sendable {
             }
             guard ids.insert(rule.id).inserted else { throw invalid("has a duplicate identifier.") }
             if let policy = rule.policy {
-                guard registry.extensions.contains(where: { $0.id == policy.extensionID }) else {
+                guard let profile = registry.extensions.first(where: { $0.id == policy.extensionID }) else {
                     throw invalid("uses an unknown storage extension.")
                 }
                 guard policy.codec.isAvailable else { throw invalid("uses a codec unavailable on this Mac.") }
                 guard policy.isValid else { throw invalid("needs a valid extension and a power-of-two block size from 4 to 128 KiB.") }
+                result.rules[index].policy = StoragePolicy(extensionID: profile.id, codec: policy.codec,
+                                                           blockBytes: policy.blockBytes,
+                                                           deduplicate: policy.deduplicateOverride,
+                                                           defaultSharing: profile.sharesBlocks)
             }
             var scope = ""
             if let folder = rule.folder {
@@ -140,7 +218,8 @@ public struct StorageRules: Codable, Hashable, Sendable {
                 return policy
             }
             guard let owner = registry.owner(of: file, enabled: enabled) else { return nil }
-            let policy = StoragePolicy(extensionID: owner.id, codec: owner.codec, blockBytes: owner.blockBytes)
+            let policy = StoragePolicy(extensionID: owner.id, codec: owner.codec, blockBytes: owner.blockBytes,
+                                       deduplicate: nil, defaultSharing: owner.sharesBlocks)
             return policy.isValid ? policy : nil
         }
     }

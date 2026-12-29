@@ -122,7 +122,9 @@ struct StorageRulesView: View {
                 Text(names).font(.system(.body, design: .monospaced).weight(.semibold))
                     .lineLimit(2).help(names)
                 if let policy = rule.policy {
-                    Text("\(profile?.title ?? policy.extensionID) · \(policy.codec.title) · \(policy.blockBytes / 1024) KiB")
+                    let mode = policy.deduplicate ? "on" : "off"
+                    let sharing = policy.deduplicateOverride == nil ? "automatic (\(mode))" : mode
+                    Text("\(profile?.title ?? policy.extensionID) · \(policy.codec.title) · \(policy.blockBytes / 1024) KiB · Deduplication \(sharing)")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if !policy.codec.isAvailable {
                         Text("Codec unavailable on this Mac").font(.callout).foregroundStyle(.orange)
@@ -143,7 +145,7 @@ struct StorageRulesView: View {
                     .help("Enable this extension across all rules, previews and new volumes")
                 } else if #available(macOS 26, *) {
                     Button("Create volume…") { createVolume(policy) }
-                        .help("Open New volume with this extension, codec and block size")
+                        .help("Open New volume with this extension, codec, block size and deduplication setting")
                 }
             }
             Button("Edit…") { present(StorageRuleDraft(preference: preference, rule: rule)) }

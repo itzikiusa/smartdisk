@@ -29,10 +29,12 @@ struct VolumeCreation {
     var extensionID: String
     var codec: Codec?
     var blockKiB: Int?
+    var deduplicate: Bool?
 
-    init(preference: String, preset: StoragePolicy? = nil) {
+    init(preference: String, preset: StoragePolicy? = nil, deduplicate: Bool? = nil) {
         extensionID = preset?.extensionID ?? SmartDiskExtensions.suggestedID(in: preference)
         codec = preset?.codec
+        self.deduplicate = deduplicate ?? preset?.deduplicateOverride
         // An invalid rule must never silently round to a valid, different block size.
         blockKiB = preset.map { $0.blockBytes.isMultiple(of: 1024) ? $0.blockBytes / 1024 : 0 }
     }
@@ -42,6 +44,7 @@ struct VolumeCreation {
     }
     var effectiveCodec: Codec? { codec ?? choice?.codec }
     var effectiveBlockKiB: Int? { blockKiB ?? choice.map { $0.blockBytes / 1024 } }
+    var effectiveDeduplication: Bool? { deduplicate ?? choice?.sharesBlocks }
     var supported: Bool {
         guard choice != nil, let effectiveBlockKiB else { return false }
         return effectiveCodec?.isAvailable == true && Self.blockSizesKiB.contains(effectiveBlockKiB)
@@ -155,17 +158,19 @@ final class VolumeLibrary {
     }
 
     func create(in folder: URL, name: String, extensionID: String, gib: Int,
-                codec: Codec? = nil, blockKiB: Int? = nil) {
+                codec: Codec? = nil, blockKiB: Int? = nil, deduplicate: Bool? = nil) {
         guard VolumeLocation.validName(name), VolumeLocation.sizes.contains(gib),
               SmartDiskExtensions.all.contains(where: { $0.id == extensionID && $0.volumeID != nil }) else { return }
         let store = folder.appendingPathComponent(name, isDirectory: true)
         perform("Creating volume…") {
-            let action = VolumeAction.create(extensionID: extensionID, gib: gib, codec: codec, blockKiB: blockKiB)
+            let action = VolumeAction.create(extensionID: extensionID, gib: gib, codec: codec,
+                                             blockKiB: blockKiB, deduplicate: deduplicate)
             let state = try await self.client.run(action, in: store)
             // Keep a successfully created store even if the first mount fails.
             self.remember(state)
             guard state.id == extensionID, codec == nil || state.codec == codec?.name,
-                  blockKiB == nil || state.blockBytes == blockKiB.map({ Int64($0) * 1024 }) else {
+                  blockKiB == nil || state.blockBytes == blockKiB.map({ Int64($0) * 1024 }),
+                  deduplicate == nil || state.sharedBlocks == deduplicate else {
                 throw VolumeError(message: "The new volume’s settings differ from your selection. Review them before mounting.")
             }
             if state.canMount {

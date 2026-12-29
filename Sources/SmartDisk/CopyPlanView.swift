@@ -139,7 +139,7 @@ struct CopyPlanView: View {
 
     private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("\(policy.extensionID.capitalized) · \(policy.codec.title) · \(policy.blockBytes / 1024) KiB",
+            Label("\(policy.extensionID.capitalized) · \(policy.codec.title) · \(policy.blockBytes / 1024) KiB · \(policy.deduplicate ? "Deduplication on" : "Deduplication off")",
                   systemImage: "externaldrive").font(.headline)
             HStack {
                 Picker("Mounted volume", selection: $destination) {
