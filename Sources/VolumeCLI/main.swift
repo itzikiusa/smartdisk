@@ -75,6 +75,7 @@ func execute(_ args: [String], helper: String) throws -> Data {
     case "run":
         guard args.count >= 4, args[2] == "--" else { throw Problem(usage) }
         let snapshot = try JSONDecoder().decode(Snapshot.self, from: control(root, 1))
+        if let error = snapshot.storage_error { throw Problem(error) }
         guard snapshot.mounted, !snapshot.cleanup_pending, snapshot.path == root.path else {
             throw Problem("Mount this volume before running a command.")
         }

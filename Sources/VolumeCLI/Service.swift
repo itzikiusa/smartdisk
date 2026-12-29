@@ -36,10 +36,33 @@ final class Service {
     let workspace: Workspace
     private var backend: OpaquePointer?
     private var server: OpaquePointer?
-    private var mountedDevice: dev_t?
+    private var mountedDevice: MountedDevice?
     private var closing = false
 
     init(_ workspace: Workspace) { self.workspace = workspace }
+
+    private struct MountedDevice: Equatable {
+        let device: dev_t
+        let uuid: String
+        let name: String
+
+        init(_ path: String) throws {
+            var file = stat()
+            var fs = statfs()
+            let location = URL(fileURLWithPath: path, isDirectory: true)
+            guard sd_mount_kind(path) == 2, lstat(path, &file) == 0, statfs(path, &fs) == 0,
+                  let id = try location.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString,
+                  !id.isEmpty else {
+                throw Problem("Cannot confirm the identity of the mounted APFS volume.")
+            }
+            name = withUnsafePointer(to: &fs.f_mntfromname) {
+                String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
+            }
+            guard name.hasPrefix("/dev/disk") else { throw Problem("Unexpected APFS device.") }
+            device = file.st_dev
+            uuid = id
+        }
+    }
 
     private func attach() throws {
         try workspace.requireOffline()
@@ -65,11 +88,7 @@ final class Service {
         try check(sd_transport_mount(server, workspace.transport), "Mounting the private image transport")
         try DiskTool.run(["image", "attach", "--nobrowse", "--mountPoint", workspace.mountpoint,
                           workspace.transport + "/disk.raw"])
-        var info = stat()
-        guard sd_mount_kind(workspace.mountpoint) == 2, lstat(workspace.mountpoint, &info) == 0 else {
-            throw Problem("Disk Utility did not mount the expected APFS volume.")
-        }
-        mountedDevice = info.st_dev
+        mountedDevice = try MountedDevice(workspace.mountpoint)
         guard access(workspace.mountpoint, W_OK) == 0 else { throw Problem("The mounted volume is read-only.") }
     }
 
@@ -79,10 +98,9 @@ final class Service {
         }
         let kind = sd_mount_kind(workspace.mountpoint)
         if kind == 0 { return false }
-        var info = stat()
-        guard kind == 2, let mountedDevice, lstat(workspace.mountpoint, &info) == 0,
-              info.st_dev == mountedDevice else {
-            throw Problem("The mounted device changed. SmartDisk left it attached.")
+        guard kind == 2, let mountedDevice,
+              try MountedDevice(workspace.mountpoint) == mountedDevice else {
+            throw Problem("The mounted device changed or could not be identified. Check the device in Disk Utility and eject it there before retrying Eject in SmartDisk.")
         }
         return true
     }
@@ -96,8 +114,18 @@ final class Service {
     private func detach() throws {
         if try isAttached() {
             // Never force an eject or tear the transport down under a busy image.
-            try checkpoint()
-            try DiskTool.run(["eject", workspace.mountpoint])
+            // A failed commit is permanently latched. It cannot be recovered
+            // by retrying the same checkpoint. Still allow an ordinary OS
+            // eject. The marker and final error below preserve the failure.
+            if sdi_counters(backend).fatal_error == 0 {
+                do { try checkpoint() }
+                catch { if sdi_counters(backend).fatal_error == 0 { throw error } }
+            }
+            // Flushing can take seconds. Address the captured device only
+            // after checking that the mount still belongs to this service.
+            if try isAttached(), let mountedDevice {
+                try DiskTool.run(["eject", mountedDevice.name])
+            }
             guard sd_mount_kind(workspace.mountpoint) == 0 else { throw Problem("APFS is still attached.") }
         }
         closing = true
@@ -108,7 +136,8 @@ final class Service {
         }
         if let backend {
             let flushed = sdi_checkpoint(backend)
-            if flushed == EBUSY {
+            let counters = sdi_counters(backend)
+            if flushed == EBUSY && counters.fatal_error == 0 {
                 throw Problem("The backing store is busy. Retry Eject after the other operation finishes.")
             }
             let closed = sdi_close(backend)
@@ -116,6 +145,9 @@ final class Service {
             if flushed != 0 || closed != 0 {
                 let code = flushed != 0 ? flushed : closed
                 throw Problem("Final storage flush failed (\(String(cString: strerror(code)))). Keep the backing folder and verify the image before reuse.")
+            }
+            if counters.errors > 0 {
+                throw Problem("Ejected after a storage error. Keep the backing folder, verify the image and check recent writes against a backup.")
             }
             try check(sd_mark_clean(), "Recording a clean eject")
         }
@@ -161,7 +193,12 @@ final class Service {
                     try detach()
                 default: throw Problem("Unknown volume request.")
                 }
-                let mounted = try isAttached()
+                let mounted: Bool
+                do { mounted = try isAttached() }
+                catch where command == 1 {
+                    return try workspace.snapshot(mounted: false, cleanupPending: true, backend: backend,
+                                                  storageError: error.localizedDescription).json()
+                }
                 return try workspace.snapshot(mounted: mounted, cleanupPending: command != 3 && (!mounted || closing),
                                               backend: backend).json()
             }

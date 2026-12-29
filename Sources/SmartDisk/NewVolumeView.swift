@@ -14,10 +14,7 @@ struct NewVolumeView: View {
     init(library: VolumeLibrary, preference: Binding<String>) {
         self.library = library
         self._preference = preference
-        let enabled = SmartDiskExtensions.enabled(in: preference.wrappedValue)
-        let suggested = SmartDiskExtensions.all.first { enabled.contains($0.id) }
-            ?? SmartDiskExtensions.all.first
-        self._extensionID = State(initialValue: suggested?.id ?? "")
+        self._extensionID = State(initialValue: SmartDiskExtensions.suggestedID(in: preference.wrappedValue))
     }
 
     private var choice: (any StorageExtension)? {

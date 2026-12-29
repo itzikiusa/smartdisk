@@ -9,6 +9,12 @@ enum SmartDiskExtensions {
         Set(preference.split(separator: ",").map(String.init)).intersection(all.map(\.id))
     }
 
+    static func suggestedID(in preference: String) -> String {
+        let choices = enabled(in: preference)
+        if choices.contains("builds") { return "builds" }
+        return all.first { choices.contains($0.id) }?.id ?? all.first?.id ?? ""
+    }
+
     static func changing(_ preference: String, id: String, to value: Bool) -> String {
         var updated = enabled(in: preference)
         if value { updated.insert(id) } else { updated.remove(id) }
@@ -56,6 +62,7 @@ final class VolumeLibrary {
     private(set) var screen: Screen
     private(set) var status: VolumeStatus?
     private(set) var verification: Verification?
+    private(set) var exportedImage: URL?
     private(set) var operation: String?
     @ObservationIgnored private(set) var inFlight: Task<Void, Never>?
     private(set) var failure: String?
@@ -80,13 +87,14 @@ final class VolumeLibrary {
         failure = nil
         status = nil
         verification = nil
+        exportedImage = nil
         if case let .volume(path) = screen { refresh(path) }
     }
 
     func refresh(_ path: String) {
         guard !busy, screen == .volume(path) else { return }
         perform("Checking volume…") {
-            if self.status?.cleanupPending != true { self.status = nil }
+            if self.status?.cleanupPending != true && self.status?.storageError == nil { self.status = nil }
             self.status = try await self.client.run(.status, in: URL(fileURLWithPath: path))
             self.verification = nil
         }
@@ -141,6 +149,23 @@ final class VolumeLibrary {
         }
     }
 
+    func export(to destination: URL) {
+        guard let status, status.canExport else { return }
+        let store = URL(fileURLWithPath: status.path)
+        perform("Verifying and exporting recovery image…") {
+            do {
+                self.status = try await self.client.run(.export(destination), in: store)
+                self.verification = .passed
+                self.exportedImage = destination
+            } catch {
+                // The helper may have detected a damaged block during its offline check.
+                self.status = try? await self.client.run(.status, in: store)
+                if self.verification == .passed { self.verification = nil }
+                throw error
+            }
+        }
+    }
+
     func dismissError() { failure = nil }
 
     func forgetLocation(_ path: String) {
@@ -162,7 +187,7 @@ final class VolumeLibrary {
         } catch {
             // A busy volume stays mounted. Never force a detach after a failed request.
             let refreshed = try? await client.run(.status, in: root)
-            status = refreshed ?? (previous.cleanupPending == true ? previous : nil)
+            status = refreshed ?? (previous.cleanupPending == true || previous.storageError != nil ? previous : nil)
             throw error
         }
     }
@@ -180,6 +205,7 @@ final class VolumeLibrary {
     private func perform(_ message: String, action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         failure = nil
+        exportedImage = nil
         operation = message
         inFlight = Task {
             defer { operation = nil; inFlight = nil }

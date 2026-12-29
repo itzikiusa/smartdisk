@@ -28,6 +28,7 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
                     if [ -e "$2/redirect" ]; then set -- status "/different/store"; fi
                     if [ -e "$2/pending" ]; then extra=',"cleanup_pending":true'; fi
                     if [ -e "$2/unclean" ]; then extra=',"verification_required":true'; fi
+                    if [ -e "$2/storage-error" ]; then extra="$extra"',"storage_error":"Storage I/O failed"'; fi
                     if [ -e "$2/mounted" ]; then mounted=true; fi ;;
             mount)  if [ -e "$2/deny" ]; then echo "Cannot mount" >&2; exit 2; fi
                     touch "$2/mounted"
@@ -38,11 +39,18 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
                     if [ -e "$2/damaged" ]; then echo "Corrupt block" >&2; exit 9; fi
                     if [ -e "$2/unclean" ]; then rm "$2/unclean"; fi
                     extra=',"verification_required":false' ;;
+            export) [ "$#" -eq 3 ] || exit 3
+                    touch "$2/export-called"
+                    if [ -e "$2/damaged" ]; then echo "Corrupt block" >&2; exit 9; fi
+                    if [ -e "$2/unclean" ]; then rm "$2/unclean"; fi
+                    extra=',"verification_required":false'
+                    set -C
+                    printf 'recovery image' > "$3" ;;
             *) exit 8 ;;
         esac
         usage=null
         if [ "$mounted" = true ]; then usage=196608; fi
-        printf '{"path":"%s","mountpoint":"%s/Volume","id":"builds","mounted":%s,"capacity_bytes":34359738368,"physical_bytes":8192,"used_bytes":%s,"block_bytes":32768,"shared_blocks":true,"codec":"lz4","host_available_bytes":123456789%s}\n' "$2" "$2" "$mounted" "$usage" "$extra"
+        printf '{"path":"%s","mountpoint":"%s/Volume","id":"builds","mounted":%s,"capacity_bytes":34359738368,"physical_bytes":8192,"used_bytes":%s,"block_bytes":32768,"shared_blocks":true,"codec":"lz4","engine":"rust","host_available_bytes":123456789%s}\n' "$2" "$2" "$mounted" "$usage" "$extra"
         if [ -e "$2/oversized" ]; then
             /usr/bin/awk 'BEGIN { for (i=0; i<65536; i++) printf "    " }'
         fi
@@ -66,6 +74,11 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(mounted.blockBytes, 32768)
         XCTAssertEqual(mounted.codec, "lz4")
         XCTAssertEqual(mounted.sharedBlocks, true)
+        XCTAssertTrue(mounted.accessible)
+        XCTAssertEqual(mounted.engineLabel(bundleID: "com.itzikiusa.smartdisk.rust"), "Managed by SmartDisk Rust")
+        XCTAssertEqual(mounted.engineLabel(bundleID: "com.itzikiusa.smartdisk.blood"),
+                       "Managed by SmartDisk Rust · This app uses Blood")
+        XCTAssertEqual(result.engineLabel(bundleID: nil), "Rust engine")
         do {
             _ = try await client.run(.eject, in: store)
             XCTFail("A failed eject must surface the error")
@@ -112,6 +125,113 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
             XCTAssertTrue(error.localizedDescription.contains("already in use"))
         }
         XCTAssertEqual(try Data(contentsOf: marker), Data([7]))
+    }
+
+    func testExportRefusesExistingPathsAndStorageDescendantsBeforeCallingHelper() async throws {
+        let (client, store) = try fixture()
+        let manager = FileManager.default
+        let parent = store.deletingLastPathComponent()
+        let nested = store.appendingPathComponent("nested", isDirectory: true)
+        try manager.createDirectory(at: nested, withIntermediateDirectories: true)
+        let alias = parent.appendingPathComponent("shortcut", isDirectory: true)
+        try manager.createSymbolicLink(at: alias, withDestinationURL: nested)
+        let existing = parent.appendingPathComponent("original.raw")
+        try Data([42]).write(to: existing)
+        let dangling = parent.appendingPathComponent("link.raw")
+        let missing = parent.appendingPathComponent("missing")
+        try manager.createSymbolicLink(at: dangling, withDestinationURL: missing)
+
+        let candidates = [
+            existing, dangling, store.appendingPathComponent("same.raw"), nested.appendingPathComponent("inside.raw"),
+            alias.appendingPathComponent("indirect.raw"), parent.appendingPathComponent("wrong.txt")
+        ]
+        for destination in candidates {
+            do {
+                _ = try await client.run(.export(destination), in: store)
+                XCTFail("Accepted an unsafe export destination")
+            } catch is VolumeError {}
+        }
+        XCTAssertFalse(manager.fileExists(atPath: store.appendingPathComponent("export-called").path))
+        XCTAssertFalse(manager.fileExists(atPath: missing.path))
+        XCTAssertEqual(try Data(contentsOf: existing), Data([42]))
+    }
+
+    @MainActor
+    func testOfflineExportChecksBlocksAndLeavesVolumeEjected() async throws {
+        let (client, store) = try fixture()
+        let domain = "SmartDiskTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let library = VolumeLibrary(client: client, defaults: defaults)
+        _ = try await client.run(.create(extensionID: "builds", gib: 32), in: store)
+        let destination = store.deletingLastPathComponent().appendingPathComponent("Alice's $(exit) & archive.raw")
+        let damaged = store.appendingPathComponent("damaged")
+        try Data().write(to: damaged)
+        try Data().write(to: store.appendingPathComponent("unclean"))
+        library.open(store)
+        await library.inFlight?.value
+        XCTAssertEqual(library.status?.canExport, true)
+        library.export(to: destination)
+        await library.inFlight?.value
+        XCTAssertEqual(library.failure, "Corrupt block")
+        XCTAssertNil(library.exportedImage)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        XCTAssertFalse(library.canMount)
+
+        try FileManager.default.removeItem(at: damaged)
+        library.export(to: destination)
+        await library.inFlight?.value
+        XCTAssertNil(library.failure)
+        XCTAssertEqual(library.exportedImage, destination)
+        XCTAssertEqual(library.verification, .passed)
+        XCTAssertEqual(library.status?.mounted, false)
+        XCTAssertEqual(try Data(contentsOf: destination), Data("recovery image".utf8))
+        library.toggleMount()
+        await library.inFlight?.value
+        XCTAssertEqual(library.status?.mounted, true)
+        XCTAssertNil(library.exportedImage)
+        library.export(to: destination)
+        XCTAssertNil(library.inFlight)
+    }
+
+    @MainActor
+    func testStorageErrorBlocksAccessAndNewJobsWhileAllowingEject() async throws {
+        let (client, store) = try fixture()
+        let domain = "SmartDiskTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let library = VolumeLibrary(client: client, defaults: defaults)
+        _ = try await client.run(.create(extensionID: "builds", gib: 32), in: store)
+        let mounted = store.appendingPathComponent("mounted")
+        try Data().write(to: mounted)
+        try Data().write(to: store.appendingPathComponent("storage-error"))
+        library.open(store)
+        await library.inFlight?.value
+        XCTAssertEqual(library.status?.storageError, "Storage I/O failed")
+        XCTAssertEqual(library.status?.mounted, true)
+        XCTAssertEqual(library.status?.accessible, false)
+        library.toggleMount()
+        await library.inFlight?.value
+        XCTAssertEqual(library.failure, "Volume in use")
+        XCTAssertEqual(library.status?.accessible, false)
+
+        try FileManager.default.removeItem(at: mounted)
+        try Data().write(to: store.appendingPathComponent("pending"))
+        library.refresh(store.path)
+        await library.inFlight?.value
+        XCTAssertEqual(library.status?.cleanupPending, true)
+        XCTAssertEqual(library.status?.storageError, "Storage I/O failed")
+        library.toggleMount()
+        await library.inFlight?.value
+        XCTAssertEqual(library.status?.needsEject, false)
+        library.refresh(store.path)
+        await library.inFlight?.value
+        XCTAssertEqual(library.status?.canExport, false)
+        XCTAssertFalse(library.canMount)
+        library.export(to: store.deletingLastPathComponent().appendingPathComponent("new.raw"))
+        XCTAssertNil(library.inFlight)
+        library.toggleMount()
+        XCTAssertNil(library.inFlight)
     }
 
     func testMissingHelperDoesNotCreateAStore() async throws {
@@ -274,6 +394,9 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertTrue(VolumeLocation.validName("Project's builds"))
         XCTAssertTrue(SmartDiskExtensions.enabled(in: "").isEmpty)
+        XCTAssertEqual(SmartDiskExtensions.suggestedID(in: "development,builds,databases"), "builds")
+        XCTAssertEqual(SmartDiskExtensions.suggestedID(in: "databases"), "databases")
+        XCTAssertEqual(VolumeLocation.sizes, [8, 32, 128, 256, 512])
         let enabled = SmartDiskExtensions.changing("development", id: "builds", to: true)
         XCTAssertEqual(SmartDiskExtensions.enabled(in: enabled), ["development", "builds"])
         XCTAssertEqual(SmartDiskExtensions.changing(enabled, id: "builds", to: false), "development")

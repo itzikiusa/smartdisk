@@ -69,6 +69,7 @@ struct Snapshot: Codable {
     let mounted: Bool
     let cleanup_pending: Bool
     let verification_required: Bool
+    let storage_error: String?
     let mountpoint: String
     let capacity_bytes: UInt64
     let physical_bytes: Int64
@@ -232,12 +233,13 @@ struct Workspace {
         try check(result, "Reclaiming empty backing pages")
         try check(finalCheck, "Checking the compacted image")
         try check(closed, "Closing the image")
-        try check(sd_mark_clean(), "Completing verification")
         try check(exported, "Exporting the recovery image")
+        try check(sd_mark_clean(), "Completing verification")
         return try snapshot(mounted: false)
     }
 
-    func snapshot(mounted: Bool, cleanupPending: Bool = false, backend: OpaquePointer? = nil) throws -> Snapshot {
+    func snapshot(mounted: Bool, cleanupPending: Bool = false, backend: OpaquePointer? = nil,
+                  storageError: String? = nil) throws -> Snapshot {
         var total: Int64 = 0
         for suffix in ["", "-wal", "-shm", "-journal"] {
             var info = stat()
@@ -256,11 +258,18 @@ struct Workspace {
             guard statfs(mountpoint, &volume) == 0 else { throw Problem("Cannot measure the mounted volume.") }
             used = (volume.f_blocks - min(volume.f_blocks, volume.f_bfree)) * UInt64(volume.f_bsize)
         }
+        let problem = storageError ?? backend.flatMap { store -> String? in
+            let counters = sdi_counters(store)
+            let error = counters.fatal_error != 0 ? counters.fatal_error : counters.last_error
+            guard error != 0 else { return nil }
+            let advice = error == ENOSPC ? "Free space on the host disk. " : ""
+            return "Storage I/O failed (\(String(cString: strerror(error)))). \(advice)Stop writing, eject and verify. Check affected files against a backup."
+        }
         let pending = try !mounted && !cleanupPending && requiresVerification()
         return Snapshot(engine: String(cString: sdi_engine()), engine_build: String(cString: sdi_revision()),
                         metrics: VolumeMetrics(backend), path: root.path, id: profile.id,
-                        mounted: mounted, cleanup_pending: cleanupPending,
-                        verification_required: pending, mountpoint: mountpoint,
+                        mounted: mounted, cleanup_pending: cleanupPending || problem != nil,
+                        verification_required: pending, storage_error: problem, mountpoint: mountpoint,
                         capacity_bytes: config.capacity, physical_bytes: total, used_bytes: used,
                         block_bytes: config.block_size, codec: String(describing: Codec(rawValue: UInt8(config.policy))!),
                         shared_blocks: config.shared != 0, host_available_bytes: host.f_bavail * UInt64(host.f_bsize))

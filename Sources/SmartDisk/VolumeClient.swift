@@ -16,10 +16,21 @@ struct VolumeStatus: Decodable, Sendable {
     let sharedBlocks: Bool?
     let cleanupPending: Bool?
     let verificationRequired: Bool?
+    let storageError: String?
 
     var needsEject: Bool { mounted || cleanupPending == true }
-    var accessible: Bool { mounted && cleanupPending != true }
-    var canMount: Bool { !needsEject && verificationRequired != true }
+    var accessible: Bool { mounted && cleanupPending != true && storageError == nil }
+    var canExport: Bool { !needsEject && storageError == nil }
+    var canMount: Bool { canExport && verificationRequired != true }
+
+    func engineLabel(bundleID: String?) -> String? {
+        guard let engine, !engine.isEmpty else { return nil }
+        guard needsEject else { return "\(engine.capitalized) engine" }
+        let owner = "Managed by SmartDisk \(engine.capitalized)"
+        guard let app = bundleID?.components(separatedBy: ".").last,
+              ["blood", "rust"].contains(app), app != engine.lowercased() else { return owner }
+        return "\(owner) · This app uses \(app.capitalized)"
+    }
 
     private enum CodingKeys: String, CodingKey {
         case engine, path, id, mounted, mountpoint
@@ -32,6 +43,7 @@ struct VolumeStatus: Decodable, Sendable {
         case sharedBlocks = "shared_blocks"
         case cleanupPending = "cleanup_pending"
         case verificationRequired = "verification_required"
+        case storageError = "storage_error"
     }
 }
 
@@ -41,6 +53,7 @@ enum VolumeAction: Sendable {
     case mount
     case eject
     case verify
+    case export(URL)
 
     func arguments(path: String) -> [String] {
         switch self {
@@ -49,6 +62,7 @@ enum VolumeAction: Sendable {
         case .mount: ["mount", path]
         case .eject: ["eject", path]
         case .verify: ["verify", path]
+        case let .export(destination): ["export", path, destination.path]
         }
     }
 }
@@ -100,6 +114,9 @@ struct VolumeClient: Sendable {
         guard try location.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal == true else {
             throw VolumeError(message: "Choose a folder on a local disk.")
         }
+        if case let .export(destination) = action {
+            try Self.validateExport(destination, outside: store)
+        }
 
         let process = Process()
         process.executableURL = executable
@@ -121,7 +138,38 @@ struct VolumeClient: Sendable {
                 URL(fileURLWithPath: status.path).appendingPathComponent("Volume").standardizedFileURL.path else {
             throw VolumeError(message: "SmartDisk couldn’t verify the response for this volume. Refresh its status.")
         }
+        if case let .export(destination) = action {
+            var info = stat()
+            guard status.canMount, lstat(destination.path, &info) == 0,
+                  info.st_mode & S_IFMT == S_IFREG, info.st_size > 0 else {
+                throw VolumeError(message: "SmartDisk couldn’t confirm the exported recovery image. Check the destination.")
+            }
+        }
         return status
+    }
+
+    // The helper publishes the image with an exclusive rename. Check the chosen
+    // path first so invalid destinations never start a potentially lengthy export.
+    private static func validateExport(_ destination: URL, outside store: URL) throws {
+        guard destination.isFileURL, destination.pathExtension.lowercased() == "raw",
+              VolumeLocation.validName(destination.deletingPathExtension().lastPathComponent) else {
+            throw VolumeError(message: "Choose a new .raw image name on a local APFS disk.")
+        }
+        var existing = stat()
+        guard lstat(destination.path, &existing) == -1, errno == ENOENT else {
+            throw VolumeError(message: "This image already exists or the location is inaccessible. Choose a new name.")
+        }
+        let folder = destination.deletingLastPathComponent().resolvingSymlinksInPath()
+        let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .volumeIsLocalKey, .volumeTypeNameKey])
+        guard values.isDirectory == true, values.volumeIsLocal == true, values.volumeTypeName?.lowercased() == "apfs" else {
+            throw VolumeError(message: "Choose a folder on a local APFS disk.")
+        }
+        var relationship: FileManager.URLRelationship = .other
+        try FileManager.default.getRelationship(&relationship, ofDirectoryAt: store.resolvingSymlinksInPath(),
+                                                 toItemAt: folder)
+        guard relationship == .other else {
+            throw VolumeError(message: "Export the image outside this volume’s storage folder.")
+        }
     }
 
     private static let responseLimit = 64 * 1024

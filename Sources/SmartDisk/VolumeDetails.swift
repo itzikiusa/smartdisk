@@ -8,6 +8,7 @@ struct VolumeDetails: View {
     let path: String
     @Binding var preference: String
     @State private var tool = BuildTool.cargo
+    @State private var choosingExport = false
 
     private enum BuildTool: String, CaseIterable {
         case cargo = "Cargo", go = "Go"
@@ -60,11 +61,27 @@ struct VolumeDetails: View {
             }
 
             if let state = library.status {
+                if let error = state.storageError {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Storage error", systemImage: "exclamationmark.triangle.fill")
+                            .font(.headline).foregroundStyle(.red)
+                        if !error.isEmpty { Text(error).textSelection(.enabled) }
+                        if state.cleanupPending == true {
+                            Text("Stop all jobs using this volume and choose Retry Eject. Verify the volume after ejecting.")
+                        } else if state.mounted {
+                            Text("Stop all jobs using this volume. Eject it and verify its storage before using it again.")
+                        } else {
+                            Text("Keep this volume ejected and verify its storage before using it again.")
+                        }
+                    }
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                }
                 DiskUsage(state: state)
-                if state.cleanupPending == true {
+                if state.cleanupPending == true && state.storageError == nil {
                     Label("SmartDisk is still connected to the storage folder. Close any files in use and retry ejecting before moving it.",
                           systemImage: "exclamationmark.triangle")
-                } else if state.mounted {
+                } else if state.accessible {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Mounted folder").font(.headline)
                         HStack {
@@ -79,29 +96,8 @@ struct VolumeDetails: View {
                         }
                     }
                     volumeGuidance(state)
-                } else if library.verification == .failed {
-                    Label("Verification failed. Keep the volume ejected. If the check keeps failing, restore a separate backup or rebuild disposable data in a new volume.",
-                          systemImage: "exclamationmark.triangle")
-                } else if state.verificationRequired == true {
-                    Label("The last session may have been interrupted. Choose Verify to check the stored blocks before mounting.",
-                          systemImage: "exclamationmark.triangle")
-                } else {
-                    if library.verification == .passed {
-                        Label("Stored blocks verified.", systemImage: "checkmark.circle")
-                    }
-                    if SmartDiskExtensions.all.contains(where: { $0.id == state.id }) {
-                        if !SmartDiskExtensions.enabled(in: preference).contains(state.id) {
-                            Button("Enable extension") {
-                                preference = SmartDiskExtensions.changing(preference, id: state.id, to: true)
-                            }
-                            Text("Enable this extension to mount the saved volume.").foregroundStyle(.secondary)
-                        } else {
-                            Text("Mount this volume to use your files again.").foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("This version of SmartDisk does not support the saved extension.")
-                            .foregroundStyle(.secondary)
-                    }
+                } else if state.canExport {
+                    offlineGuidance(state)
                 }
             } else if !library.busy {
                 Text("Check that the storage folder is available, then refresh or open its new location.")
@@ -121,6 +117,54 @@ struct VolumeDetails: View {
             }
             Text("Experimental volume. Keep separate backups and eject before moving its storage folder.")
                 .font(.callout).foregroundStyle(.secondary)
+        }
+        .sheet(isPresented: $choosingExport) {
+            if let state = library.status {
+                ExportImageView(volume: state, onExport: library.export)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func offlineGuidance(_ state: VolumeStatus) -> some View {
+        if library.verification == .failed {
+            Label("Verification failed. Keep the volume ejected. If the check keeps failing, restore a separate backup or rebuild disposable data in a new volume.",
+                  systemImage: "exclamationmark.triangle")
+        } else if state.verificationRequired == true {
+            Label("The last session may have been interrupted. Choose Verify to check the stored blocks before mounting.",
+                  systemImage: "exclamationmark.triangle")
+        } else {
+            if library.verification == .passed {
+                Label("Stored blocks verified.", systemImage: "checkmark.circle")
+            }
+            if SmartDiskExtensions.all.contains(where: { $0.id == state.id }) {
+                if !SmartDiskExtensions.enabled(in: preference).contains(state.id) {
+                    Button("Enable extension") {
+                        preference = SmartDiskExtensions.changing(preference, id: state.id, to: true)
+                    }
+                    Text("Enable this extension to mount the saved volume.").foregroundStyle(.secondary)
+                } else {
+                    Text("Mount this volume to use your files again.").foregroundStyle(.secondary)
+                }
+            } else {
+                Text("This version of SmartDisk does not support the saved extension.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        HStack {
+            if let image = library.exportedImage {
+                Label("Exported \(image.lastPathComponent)", systemImage: "checkmark.circle")
+                    .lineLimit(1).truncationMode(.middle).help(image.path)
+                Button("Reveal in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([image])
+                }
+            }
+            Spacer(minLength: 0)
+            Button("Export recovery image…", systemImage: "square.and.arrow.up") {
+                choosingExport = true
+            }
+            .help("Verify this volume and export a new .raw image")
+            .keyboardShortcut("e", modifiers: [.command, .shift])
         }
     }
 
@@ -176,23 +220,23 @@ private struct DiskUsage: View {
                 amount("Used in APFS", used, tint: .secondary)
             }
             amount("On disk", state.physicalBytes, tint: .accentColor)
-            if let available = state.hostAvailableBytes {
-                HStack {
-                    if let codec = state.codec, let block = state.blockBytes {
-                        Text((state.engine.map { "\($0.capitalized) · " } ?? "") +
-                             "\(codec.uppercased()) · \(format(block)) blocks" +
-                             (state.sharedBlocks == true ? " · Deduplication on" : ""))
-                    }
-                    Spacer()
+            if let engine = state.engineLabel(bundleID: Bundle.main.bundleIdentifier) {
+                Text(engine).font(.callout).foregroundStyle(.secondary)
+            }
+            HStack {
+                Text([state.codec?.uppercased(), state.blockBytes.map { "\(format($0)) blocks" },
+                      state.sharedBlocks == true ? "Deduplication on" : nil].compactMap { $0 }.joined(separator: " · "))
+                Spacer()
+                if let available = state.hostAvailableBytes {
                     Text("\(format(available)) free on storage disk")
                 }
-                .font(.callout).foregroundStyle(.secondary)
             }
+            .font(.callout).foregroundStyle(.secondary)
             if state.accessible, let used = state.usedBytes, state.physicalBytes > 0, used > 0 {
                 let factor = Double(used) / Double(state.physicalBytes)
                 Text("At last check, APFS used \(factor, format: .number.precision(.fractionLength(2)))× the space on disk. Both estimates include metadata.")
                     .font(.callout).foregroundStyle(.secondary)
-            } else if state.cleanupPending != true {
+            } else if state.cleanupPending != true && state.storageError == nil {
                 Text("Refresh while mounted to compare APFS usage with physical storage.")
                     .font(.callout).foregroundStyle(.secondary)
             }
