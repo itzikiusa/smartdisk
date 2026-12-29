@@ -130,8 +130,7 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
     memcpy(before, s->allocated + first, bytes);
     SDHash previous = s->manifest;
     s->callback_error = 0;
-    int ok = sd_buffered_write(&s->buffers, (uintptr_t)s, s->config.capacity, s->config.block_size,
-                               offset, src, length, s->config.policy);
+    int ok = sdi_encode_request(s, offset, src, length);
     if (ok != 1) memcpy(s->allocated + first, before, bytes);
     if (before != local) free(before);
     if (ok != 1) {

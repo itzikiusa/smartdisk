@@ -11,10 +11,16 @@
 
 enum SDStatement { FETCH, PUT, INTERN, DISCARD, OLD_SEAL, SET_MANIFEST, STATEMENT_COUNT };
 typedef struct { uint8_t bytes[32]; } SDHash;
+// Each engine callback receives either the store (serial writes and reads)
+// or one preallocated encoder with no access to SQLite.
+typedef struct { bool encoder; } SDCallback;
+enum { SD_LANES = 4 };
 struct SDImageStore {
+    SDCallback callback;
     sqlite3 *db;
     SDImageConfig config;
     SDImageBuffers buffers;
+    SDImageBuffers parallel[SD_LANES - 1];
     SDImageCounters counters;
     sqlite3_stmt *statements[STATEMENT_COUNT];
     pthread_mutex_t mutex;
@@ -37,5 +43,8 @@ int sdi_finish_batch(SDImageStore *s);
 int sdi_save_manifest(SDImageStore *s);
 int sdi_check_manifest(SDImageStore *s);
 int sdi_read_locked(SDImageStore *s, uint64_t off, void *dst, size_t length);
+int sdi_encode_request(SDImageStore *s, uint64_t off, const uint8_t *src, size_t length);
+int32_t sdi_save_block(SDImageStore *s, uint64_t slot, const uint8_t *data, size_t length,
+                       const SDHash *precomputed);
 
 #endif

@@ -6,9 +6,9 @@ public struct Builds: StorageExtension {
     public let title = "Dependencies and duplicated builds"
     public let detail = "Cargo targets, Go caches, node_modules and build outputs"
     public let symbol = "shippingbox"
-    public let codec = Codec.lz4
+    public let codec = Codec.lzbitmap
     public let volumeID: UInt32? = 2
-    public let blockBytes = 32 * 1024
+    public let blockBytes = 64 * 1024
     public let sharesBlocks = true
 
     private let directories: Set<String> = [

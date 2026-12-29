@@ -251,6 +251,7 @@ int sdi_close(SDImageStore *s) {
     int rc = sqlite3_close(s->db);
     close(s->host_fd);
     free(s->allocated);
+    for (size_t i = 0; i < SD_LANES - 1; i++) sd_buffers_destroy(&s->parallel[i]);
     sd_buffers_destroy(&s->buffers);
     pthread_mutex_destroy(&s->mutex);
     free(s);
@@ -320,6 +321,7 @@ int sdi_check_manifest(SDImageStore *s) {
 }
 
 int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t capacity) {
+    if (!context || ((SDCallback *)(uintptr_t)context)->encoder) return -1;
     SDImageStore *s = (SDImageStore *)(uintptr_t)context;
     if (!s || !dst || capacity < s->config.block_size || slot >= s->config.capacity / s->config.block_size) return -1;
     sqlite3_stmt *st = s->statements[FETCH];
@@ -349,8 +351,8 @@ int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t cap
     return finish(st, n);
 }
 
-int32_t sd_store_block(uint64_t context, uint64_t slot, const uint8_t *data, size_t length) {
-    SDImageStore *s = (SDImageStore *)(uintptr_t)context;
+int32_t sdi_save_block(SDImageStore *s, uint64_t slot, const uint8_t *data, size_t length,
+                       const SDHash *precomputed) {
     if (!s || (!data && length) || length > s->config.block_size ||
         slot >= s->config.capacity / s->config.block_size || sqlite3_get_autocommit(s->db)) return 0;
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
@@ -378,7 +380,8 @@ int32_t sd_store_block(uint64_t context, uint64_t slot, const uint8_t *data, siz
     finish(old, 0);
     SDHash seal;
     if (length) {
-        CC_SHA256(data, (CC_LONG)length, digest);
+        if (precomputed) memcpy(digest, precomputed->bytes, sizeof digest);
+        else CC_SHA256(data, (CC_LONG)length, digest);
         seal = block_hash(s->header, slot, digest);
         toggle(&s->manifest, seal.bytes);
     }

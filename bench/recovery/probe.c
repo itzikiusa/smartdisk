@@ -317,6 +317,31 @@ static void test_missing_mapping(unsigned shared) {
     }
 }
 
+static void test_stale_writer(void) {
+    const char *path = "second-writer.sqlite";
+    test_name = path;
+    SDImageStore *owner = NULL, *stale = NULL;
+    SDImageConfig cfg = {CAP, BLOCK, 1, 1, 2};
+    OK(sdi_create(path, cfg, &owner));
+    // The CLI takes an exclusive lock. Simulate another program that didn't.
+    OK(sdi_open(path, &stale));
+    memset(reference, 0, CAP);
+    memset(reference, 'Q', BLOCK);
+    OK(sdi_write(owner, 0, reference, BLOCK));
+    OK(sdi_sync(owner));
+    OK(sdi_close(owner));
+    CHECK(sdi_read(stale, 0, buffer, BLOCK) != 0);
+    // An unrelated, initially empty slot is not enough to detect a stale
+    // manifest. The conditional manifest update must reject this commit.
+    int write = sdi_write(stale, 3 * BLOCK, reference, BLOCK);
+    CHECK(write || sdi_sync(stale) != 0);
+    CHECK(sdi_close(stale) != 0);
+    OK(sdi_open(path, &owner));
+    OK(sdi_verify(owner));
+    read_all(owner);
+    OK(sdi_close(owner));
+}
+
 static void test_reserve(const char *path) {
     SDImageStore *s = NULL;
     OK(sdi_open(path, &s));
@@ -333,6 +358,61 @@ static void test_reserve(const char *path) {
     read_all(s);
     OK(sdi_verify(s));
     OK(sdi_close(s));
+}
+
+// Simulate a genuine request failure in every position, including after the
+// first four encoders have finished and the next group has started. The
+// savepoint must roll back both the index and the slot data. The dirty
+// preceding request in this batch must still be durable after sync.
+static void test_parallel_rollback(unsigned kib, unsigned policy) {
+    char path[64];
+    snprintf(path, sizeof path, "batch-%u-%u.sqlite", kib, policy);
+    test_name = path;
+    size_t size = kib * 1024, bytes = size * 13;
+    SDImageConfig cfg = {bytes, (uint32_t)size, policy, 1, 2};
+    SDImageStore *s = NULL;
+    OK(sdi_create(path, cfg, &s));
+    uint8_t *before = calloc(1, bytes);
+    uint8_t *replacement = malloc(bytes);
+    uint8_t *observed = malloc(bytes);
+    CHECK(before && replacement && observed);
+    for (int i = 0; i < 13; i++) {
+        if (i % 3) memset(before + i * size, 'A' + i, size);
+        if (i % 2) set_pattern(replacement + i * size, size, i);
+        else memset(replacement + i * size, 'a' + i, size);
+    }
+    OK(sdi_write(s, 0, before, bytes));
+    OK(sdi_sync(s));
+    for (int fail_at = 0; fail_at < 13; fail_at++) {
+        char trigger[256];
+        snprintf(trigger, sizeof trigger,
+                 "CREATE TEMP TRIGGER fail_lane BEFORE INSERT ON blocks WHEN NEW.slot=%d"
+                 " BEGIN SELECT RAISE(ABORT, 'reject one output'); END;", fail_at);
+        OK(sdi_exec(s->db, trigger));
+        // This earlier, successfully queued change is outside the rejected
+        // request. Force a different slot so the trigger cannot intercept it.
+        size_t changed = ((fail_at + 1) % 13) * size + 17;
+        before[changed] = (uint8_t)(129 + fail_at);
+        OK(sdi_write(s, changed, before + changed, 1));
+        CHECK(sdi_write(s, 13, replacement + 13, bytes - 29) != 0);
+        OK(sdi_exec(s->db, "DROP TRIGGER fail_lane"));
+        OK(sdi_sync(s));
+        OK(sdi_read(s, 0, observed, bytes));
+        CHECK(!memcmp(observed, before, bytes));
+        OK(sdi_verify(s));
+    }
+    // Reuse the same workers for a mixture of new data and discarded blocks.
+    memset(replacement + 3 * size, 0, 2 * size);
+    OK(sdi_write(s, 0, replacement, bytes));
+    OK(sdi_close(s));
+    OK(sdi_open(path, &s));
+    OK(sdi_read(s, 0, observed, bytes));
+    CHECK(!memcmp(observed, replacement, bytes));
+    OK(sdi_verify(s));
+    OK(sdi_close(s));
+    free(observed);
+    free(replacement);
+    free(before);
 }
 
 static void test_corruption(const char *path, bool shared) {
@@ -470,7 +550,10 @@ int main(int argc, char **argv) {
     sparse_import();
     test_slot_index();
     test_image_config();
+    test_stale_writer();
     for (unsigned shared = 0; shared <= 1; shared++) test_missing_mapping(shared);
+    for (unsigned policy = 1; policy <= 3; policy++)
+        for (unsigned kib = 32; kib <= 128; kib *= 2) test_parallel_rollback(kib, policy);
     fprintf(stderr, "All direct-store recovery checks passed.\n");
     if (argc == 2) benchmark();
     return 0;

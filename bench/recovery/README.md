@@ -21,7 +21,9 @@ The script links the actual image store and selected engine. Build with `scripts
 - Moving a valid mapping to another unoccupied, in-range slot must fail verification and reading. Changing a single volume setting to another valid value must make configuration inspection and opening fail.
 - A modified payload with its original checksum must be rejected. A full overwrite of that data must either repair the record or fail the operation.
 - Deleting an allocated mapping or corrupting its digest or seal while the writer is open must fail reads, partial edits, full replacements, verification and reopening. Duplicated and direct records are both covered.
+- An uncoordinated second writer with a stale allocation map cannot publish its own manifest over newer work.
 - Raising the required reserve above available space must reject writes before opening a transaction. The old bytes remain readable. Lowering the reserve permits a subsequent write.
+- A transaction aborts at every slot of a 13-block unaligned request with a previously acknowledged dirty write. All nine compressed build configurations at 32, 64 and 128 KiB must keep those earlier bytes, restore every affected allocation bit, survive reopen and accept a later complete replacement.
 - A 512 MiB sparse seed is imported and reopened. The test checks the beginning, an interior hole and the end. Only two blocks are expected in the index.
 
 ## Interpreting the direct benchmark
