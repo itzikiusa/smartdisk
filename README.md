@@ -43,3 +43,9 @@ The JSON report gives byte counts. `logical` is the sum of file lengths, `payloa
 ## Add an extension
 
 Each built-in is a separate Swift package target. Implement `StorageExtension` from `SmartDiskKit` with a stable ID, display text, path matcher, codec and optional block sharing. Add the target to `Package.swift` and register it in `Registry.standard` in priority order. Both clients discover it from that list. Test ownership overlaps and disabled behavior. Extensions compile into the app. It does not load third-party binaries at runtime.
+
+## Storage experiment
+
+`BlockStore` is an internal prototype for inline writes, exercised in temporary directories by `swift test --filter BlockStoreTests`. Each slot holds one versioned record with a codec identifier, logical length, encoded bytes and a checksum. A reader can retrieve one slot without expanding its neighbors. Tests reopen the data and check that a one-byte edit replaces only the affected record.
+
+The experiment uses one file per block for inspection. The app never writes to it. A production volume still needs a space-efficient index, durable transactions, recovery testing and a macOS filesystem adapter. The performance gate should compare fresh builds, edits, warm rebuilds and worktree switches with ordinary APFS, including all write costs.
