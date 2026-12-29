@@ -1,0 +1,30 @@
+# macOS image transport checks
+
+These tests use the macOS SDK and local `clang`. The disk image test also needs Python 3 and a version of `diskutil` that supports `image create blank` and `image attach`. Run from the repository root as your ordinary login user.
+
+```sh
+bench/transport/protocol.sh -fsanitize=address,undefined
+bench/transport/lifecycle.sh -fsanitize=address,undefined
+bench/transport/run.sh -fsanitize=address,undefined
+bench/transport/image.sh
+SD_TRANSPORT_BENCH=1 bench/transport/run.sh
+```
+
+- **Protocol** passes in-memory [NFS v3](https://datatracker.ietf.org/doc/html/rfc1813) requests to the dispatcher. It checks permissions, mount reuse, request sizes, large offsets, read boundaries, errors and write barriers.
+- **Lifecycle** injects mount-helper, mount-table and polling outcomes at the OS call boundary without mounting. It checks owner retention during uncertainty, conflicting export identities, non-forced busy unmount, listener admission and worker recovery.
+- **Mount** creates a private, disposable backing file. It tests file locking, unaligned operations, a flush that reaches the backing file, EOF, detaching and reading after a new transport starts.
+- **Image** creates a fresh, sparse 2 GiB APFS image and exposes it as the single `disk.raw` file. It attaches with Disk Utility, writes just over 4 MiB of random bytes, ejects, restarts the service and verifies every byte on a second attachment. It prints the callback counters around `fsync` and macOS `F_FULLFSYNC` when available. Clean remount verifies normal persistence. It does not simulate a sudden power failure.
+- **Throughput** adds 56 MiB of sequential 128 KiB writes plus a flush and reads the data after a fresh mount. The OS may cache backing file data. This measures the transport and an ordinary file callback. It excludes SmartDisk compression and the inner APFS image.
+
+Both mount checks create their own user-only directory under `/private/tmp` and use a new ephemeral IPv4 loopback port. Only the private helper mount exposes `disk.raw`. Never place the backend database or its temporary files inside either mount. That would create a recursive dependency.
+
+The helper uses a one-use random export path plus fresh opaque file handles. Darwin uses UID 0 on the MOUNT call even for a user mount. File operations require the user's AUTH_SYS UID. AUTH_SYS is a claimed identity. Keep the service local and use a private mount directory. The implementation neither listens on an external interface nor registers a portmapper service.
+
+The lifecycle is start, mount once, attach the image, eject the image, unmount the transport, stop. A failed unmount keeps the server running so callers can retry. Unstable writes require a subsequent COMMIT. Stable writes and COMMIT wait for the backend synchronization callback. The application must handle low physical space because the virtual image advertises its logical size.
+
+
+## Limits after abrupt termination
+
+The controller queries the cached kernel mount table with `MNT_NOWAIT` and verifies the loopback export, mount point, filesystem type and recorded filesystem ID. It keeps the transport alive on conflicting or missing observations until it confirms the mount is gone. The atomic health indicator reports worker failure without probing a mounted path.
+
+A forcibly killed process loses its ephemeral listener and file handles. A kernel mount can remain blocked, as described by [Apple's NFS manual](https://raw.githubusercontent.com/apple-oss-distributions/NFS/main/mount_nfs/mount_nfs.8). Do not start a second writer against an image with live mounts. A clean remount test cannot establish recovery of in-flight writes after a crash. Any future live handoff must preserve the endpoint and handle identity while changing the [write verifier](https://datatracker.ietf.org/doc/html/rfc1813#section-3.3.21) whenever acknowledged unstable data may be lost.

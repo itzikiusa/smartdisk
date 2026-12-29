@@ -1,0 +1,45 @@
+#ifndef SMARTDISK_TRANSPORT_INTERNAL_H
+#define SMARTDISK_TRANSPORT_INTERNAL_H
+
+#include "LocalTransport.h"
+#include <limits.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdatomic.h>
+#include <sys/types.h>
+#include <sys/mount.h>
+#include <time.h>
+
+enum {
+    SD_PAYLOAD = 256 * 1024,
+    SD_MAX_RPC = SD_PAYLOAD + 4096,
+    SD_HANDLE = 32,
+    SD_SECRET = 24
+};
+
+struct SDTransport {
+    SDRead read;
+    SDWrite write;
+    SDSync sync;
+    void *context;
+    uint64_t size;
+    uid_t uid;
+    gid_t gid;
+    uint16_t port;
+    uint8_t root[SD_HANDLE], file[SD_HANDLE], verifier[8];
+    char export_path[2 * SD_SECRET + 2];
+    atomic_bool accepting_mount, issued_handle, serving_image;
+    atomic_bool healthy, stopping;
+    struct timespec created, modified, changed;
+    int listener, wake[2];
+    pthread_t worker;
+    char directory[PATH_MAX];
+    // Only the lifecycle thread changes these fields. A pending mount
+    // blocks stop until the cached mount table confirms it is gone.
+    bool attempted, mounted, known_fsid;
+    fsid_t mount_id;
+};
+
+// Record bodies only. Each response buffer must provide SD_MAX_RPC bytes.
+size_t sd_rpc(SDTransport *server, const uint8_t *in, size_t length, uint8_t *out, bool *verified);
+#endif
