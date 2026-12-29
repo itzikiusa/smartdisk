@@ -4,6 +4,8 @@ A separate Mac experiment measures an existing cache compressed once at rest. Th
 
 ## Reproduce
 
+The [cache tools guide](CACHE-TOOLS.md) describes how to start a new Rust cache or try a separate Go copy. In a checkout of this repository, set `tools` to the absolute path of `bench/real`.
+
 ### Try a separate copy
 
 Use the optional command on a trusted, idle, **rebuildable cache**. Close any compilers and editors using it. Supply an existing source folder and a new folder name on the same local APFS drive. The destination parent must belong to your account and disallow group and world writes. Use absolute paths without symlinks. Leave room for a second copy plus 2 GiB. This command needs Python 3.9 or later on a Mac with command line tools.
@@ -48,4 +50,4 @@ Repeat the Cargo command with `--edit-order consecutive` and a new output file f
 - **Go** starts each run with an empty cache in a new private home. It alternates which configuration runs first. Both build the [installed standard library and tools](GO.md). The candidate switches to the new folder. Cache hits must reuse the compiled packages and the built formatter must work. The inventory check distinguishes changes to Go index metadata from a change to a compiled payload.
 - **Cost** includes the candidate's one-time copy and verification in a separate row. Build timers exclude benchmark inspections. Packing CPU includes the Python process and its copier. Packing peak RSS covers the copier alone. Each host allocation counts a fully cloned APFS data stream once in that inventory. The original and the new copy can coexist during the trial. Projected steady-state savings apply only to the active copy. Working space, previous caches, snapshots and filesystem metadata can make actual free space differ.
 
-The directory exchange belongs only to the benchmark's own generated cache. Never perform that operation on a live build, existing checkout or personal files. A failed experiment retains its private folder for diagnosis.
+Both the benchmark and the optional Rust preparation command limit directory exchanges to their own newly generated intermediates. Never perform that operation on a live build, existing checkout or personal files. A failed experiment retains its private folder for diagnosis.

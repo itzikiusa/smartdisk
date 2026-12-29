@@ -101,6 +101,8 @@ Use simple ASCII package and binary names, the default debug layout, and an expl
 
 ## Check the space saved
 
+For an alternative that uses ordinary APFS and only compresses the initial cache, see the [optional native cache commands](../bench/real/CACHE-TOOLS.md). They leave existing folders in place. New writes can take up ordinary space. The mounted storage below continues compressing changed blocks.
+
 Ordinary `run` and `run-build` commands hand control to the child process. Its exit status alone cannot tell you whether the filesystem had a deferred write error. Run `checkpoint` after a build to flush the backing store and check for prior failures. The package mode above already includes this step. Close active processes, eject and verify. Repeat for any other volume you mounted.
 
 ```sh

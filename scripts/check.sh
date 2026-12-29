@@ -37,6 +37,12 @@ if (( stress )); then
     db_rounds=10
 fi
 unset SMARTDISK_TEST_COPY_TOOL
+if (( stress )); then
+    seed_cargo=${SMARTDISK_TEST_CARGO:-$(rustup which cargo)}
+    if [[ $("$seed_cargo" --version) == "cargo 1.100.0 "* ]]; then
+        export SMARTDISK_SEED_CARGO="$seed_cargo"
+    fi
+fi
 clang -O2 -Wall -Wextra -Werror bench/live_read/reader.c -o "$evidence/reader"
 export SMARTDISK_LIVE_READER="$evidence/reader"
 for suite in builds cargo_edits cargo_units corpus data deltalink density hotlink integrity interop iofault live_read media real relink report transactions; do

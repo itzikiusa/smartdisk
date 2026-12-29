@@ -60,6 +60,21 @@ for label in Rust Blood; do
     done
     files+=("$name.zip")
 done
+tools=SmartDisk-Cache-Tools
+mkdir "$scratch/$tools" "$scratch/check-tools"
+for file in apfs_usage.py native_pack.py prepare_cargo.py copy_cache.py; do
+    [[ -f bench/real/$file && ! -L bench/real/$file ]]
+    cp "bench/real/$file" "$scratch/$tools/"
+done
+cp bench/real/CACHE-TOOLS.md "$scratch/$tools/README.md"
+/usr/bin/ditto -c -k --keepParent "$scratch/$tools" "$destination/$tools.zip"
+/usr/bin/ditto -x -k "$destination/$tools.zip" "$scratch/check-tools"
+/usr/bin/diff -qr "$scratch/$tools" "$scratch/check-tools/$tools"
+for file in prepare_cargo.py copy_cache.py; do
+    python3 -I -B "$scratch/check-tools/$tools/$file" --help > /dev/null
+done
+echo "Optional Python tools for a separate, one-time APFS cache copy. See README.md in $tools.zip." >> "$receipt"
+files+=("$tools.zip")
 if [[ ${2:-} = --with-report ]]; then
     python3 -I -B - "$PWD/bench/report" "$scratch" "$destination" <<'PY'
 import hashlib
