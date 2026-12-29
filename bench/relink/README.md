@@ -1,5 +1,7 @@
 # Large artifact rewrite
 
+See [the experiment guide](EXPERIMENTS.md) for transfer and journal settings, worker counts, checksum timing and the difference between an isolated rewrite and a compiler run.
+
 Measure the I/O portion of replacing a large build artifact on macOS. The driver
 copies ordinary bytes from one pinned, read-only file descriptor. It never starts
 a compiler or executes the artifact. Use one stable local file (72 bytes to
@@ -39,8 +41,16 @@ replaces the prior file. Compare edits separately from the seed.
   estimate transport overhead. Older helpers omit timing counters, reported
   as timing_counters=false and breakdown_ns=null.
 
+Helpers with the reuse index also report `reuse_checks` and `reused_blocks`.
+Each candidate needs a complete byte match after checking the stored record.
+Subtract successive counters to see how many compression calls an edit avoided.
+The offline sharing report counts duplicate records still referenced on disk.
+
 Only compare results with verified=true and exit status zero. The final file is
 byte-checked in full. Mounted runs also eject, verify offline, remount, repeat
 the full comparison, eject and verify offline again. Failures retain the private
 fixture. Keep stderr local because it includes paths for recovery. JSON omits
-source names, contents and content hashes.
+source names, contents and content hashes by default. For a matched series,
+pass the same `--expect-sha256` lowercase digest to every trial in the group.
+This records the digest in JSON and checks the original bytes during each
+readback, after the rewrite timers stop.

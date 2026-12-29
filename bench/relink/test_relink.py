@@ -1,5 +1,6 @@
 """Small synthetic checks. No volume helpers, mounts, subprocesses or performance runs."""
 import contextlib
+from hashlib import sha256
 import importlib.util
 import io
 import itertools
@@ -30,6 +31,16 @@ def snapshot(n, timings=True):
 
 
 class Breakdown(unittest.TestCase):
+    def test_reuse_matches_are_deltas_and_cannot_exceed_checks(self):
+        start = relink.counters(dict(snapshot(1), reuse_checks=100, reused_blocks=40))
+        end = relink.counters(dict(snapshot(2), reuse_checks=107, reused_blocks=45))
+        delta, _ = relink.metrics(start, end)
+        self.assertEqual((delta["reuse_checks"], delta["reused_blocks"]), (7, 5))
+        with self.assertRaises(relink.InvalidCorpus):
+            relink.metrics(start, dict(end, reused_blocks=48))
+        with self.assertRaises(relink.InvalidCorpus):
+            relink.counters(dict(snapshot(1), reuse_checks=1))
+
     def test_deltas_and_absolute_gauges(self):
         delta, parts = relink.metrics(relink.counters(snapshot(20)), relink.counters(snapshot(22)))
         self.assertEqual(delta["writes"], 2)
@@ -118,6 +129,15 @@ class Fixture(unittest.TestCase):
             self.cleanup.assert_not_called()
         return report
 
+    def test_confirm_input_digest_during_readback(self):
+        self.args.expect_sha256 = sha256(self.original).hexdigest()
+        report = self.check_run()
+        self.assertEqual(report["source_sha256"], self.args.expect_sha256)
+
+    def test_reject_another_input_of_the_same_length(self):
+        self.args.expect_sha256 = sha256(self.original[::-1]).hexdigest()
+        self.assertEqual(self.check_run(success=False)["error"], "input digest does not match")
+
     def test_native_control_streams_once_per_generation(self):
         self.original = bytes(range(256)) * 4096 + b"tail"
         self.source.write_bytes(self.original)
@@ -134,6 +154,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(len(opened), 1)
         self.assertEqual(opened[0] & os.O_ACCMODE, os.O_RDONLY)
         self.assertEqual(report["engine"], "native")
+        self.assertNotIn("source_sha256", report)
         self.assertEqual(report["readback"]["compared_bytes"], len(self.original))
         self.assertEqual(self.source.read_bytes(), self.original)
         self.assertEqual(self.calls, [])

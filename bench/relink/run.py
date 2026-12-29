@@ -2,6 +2,7 @@
 """Isolate large sequential rewrites and publication. The artifact is never executed."""
 import argparse
 from contextlib import contextmanager
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ WIDTH = 8
 COUNTERS = ("reads", "writes", "read_bytes", "written_bytes", "syncs", "commits", "errors",
             "user_cpu_us", "system_cpu_us")
 GAUGES = ("peak_rss_bytes", "heap_bytes_in_use", "heap_bytes_allocated", "heap_blocks_in_use")
+REUSE = ("reuse_checks", "reused_blocks")
 TIMINGS = ("read_ns", "write_ns", "commit_ns", "save_ns", "fetch_ns", "write_fetch_ns",
            "encode_ns", "checkpoint_ns", "write_commit_ns")
 
@@ -35,6 +37,8 @@ def counters(raw):
     keys = COUNTERS + tuple(k for k in GAUGES if k in raw)
     if any(k in raw for k in TIMINGS):
         keys += TIMINGS
+    if any(k in raw for k in REUSE):
+        keys += REUSE
     require(all(type(raw.get(k)) is int and raw[k] >= 0 for k in keys), "invalid helper counters")
     require(raw.get("peak_rss_bytes", 0) > 0 and raw["errors"] == 0, "helper failure")
     return {k: raw[k] for k in keys}
@@ -44,6 +48,7 @@ def metrics(before, after):
     require(before.keys() == after.keys(), "helper counters changed")
     delta = {k: after[k] if k in GAUGES else after[k] - before[k] for k in before}
     require(min(delta.values()) >= 0, "helper counters regressed")
+    require(delta.get("reused_blocks", 0) <= delta.get("reuse_checks", 0), "impossible reuse count")
     delta["cpu_ms"] = (delta["system_cpu_us"] + delta["user_cpu_us"]) / 1000
     if "read_ns" not in delta:
         return delta, None
@@ -214,8 +219,9 @@ def publish(source, directory, device, generation, previous, buffer):
     return result, signature(info)
 
 
-def verify(source, directory, device, generation, inode):
+def verify(source, directory, device, generation, inode, expected_sha256=None):
     source.check()
+    digest = sha256() if expected_sha256 is not None else None
     require(os.listdir(directory) == ["artifact"], "wrong file list after publication")
     item = output(directory, "artifact", device, source.size)
     require(item.st_ino == inode, "unexpected output identity")
@@ -227,6 +233,8 @@ def verify(source, directory, device, generation, inode):
         while count < source.size:
             expected = source.file.read(CHUNK)
             require(0 < len(expected) <= source.size - count, "source changed during readback")
+            if digest:
+                digest.update(expected)
             if count == 0:
                 marker = bytes(b ^ generation for b in expected[OFFSET:OFFSET + WIDTH])
                 expected = expected[:OFFSET] + marker + expected[OFFSET + WIDTH:]
@@ -236,6 +244,8 @@ def verify(source, directory, device, generation, inode):
     source.check()
     require(signature(output(directory, "artifact", device, source.size)) == signature(item),
             "output changed after readback")
+    if digest:
+        require(digest.hexdigest() == expected_sha256, "input digest does not match")
     return dict(verified=True, compared_bytes=count)
 
 
@@ -293,14 +303,15 @@ def exercise(report, root, volume, source):
                        metrics=delta, breakdown_ns=parts)
             baseline = current
         report["stage"] = "readback"
-        report["readback"] = verify(source, folder, device, report["edits"], previous[1])
+        report["readback"] = verify(source, folder, device, report["edits"], previous[1], report.get("source_sha256"))
 
     if volume:
         report["stage"] = "first_verify"
         report["first_verify"] = volume.call("verify")
         report["stage"] = "remount_readback"
         with destination(root, volume, inode) as (folder, device, _):
-            report["remount_readback"] = verify(source, folder, device, report["edits"], previous[1])
+            report["remount_readback"] = verify(source, folder, device, report["edits"], previous[1],
+                                                report.get("source_sha256"))
         report["stage"] = "final_verify"
         report["final_verify"] = volume.call("verify")
 
@@ -312,6 +323,9 @@ def run(args):
     root = None
     try:
         require(1 <= args.edits <= 255, "edits must be between 1 and 255")
+        if getattr(args, "expect_sha256", None) is not None:
+            require(re.fullmatch("[a-f0-9]{64}", args.expect_sha256), "expected a lowercase SHA-256 digest")
+            report["source_sha256"] = args.expect_sha256
         scratch = args.scratch.resolve(strict=True)
         require(scratch.is_dir(), "select an existing scratch directory")
         table = mount_table()
@@ -360,6 +374,7 @@ def main():
     parser.add_argument("--block-kib", type=int, choices=(4, 8, 16, 32, 64, 128), default=64)
     parser.add_argument("--dedup", choices=("on", "off"), default="on")
     parser.add_argument("--edits", type=int, default=5)
+    parser.add_argument("--expect-sha256", help="check the input at each readback and include its digest in JSON")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("requires macOS")

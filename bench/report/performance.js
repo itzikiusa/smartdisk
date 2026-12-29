@@ -205,8 +205,11 @@ function renderBuildSpeed(report) {
       ' artifact with eight changed bytes. Each row includes ' + group.trials + ' fresh trial(s) of ' +
       group.edits_per_trial + ' edits each. The compiler stays out of this test. ' +
       'Final disk use counts the entire backing store or the single live file on native APFS.';
-    table('rewrite-io', ['Variant','Writes','Commits','Codec + scheduling','Store','Commit','Read'],
+    const hasReuse = group.cases.some(c => c.io?.reuse_checks != null);
+    table('rewrite-io', ['Variant','Writes','Commits',...(hasReuse ? ['Matches / checked'] : []),
+      'Codec + scheduling','Store','Commit','Read'],
       group.cases.filter(c => c.io).map(c => [c.label, count(c.io.writes), count(c.io.commits),
+        ...(hasReuse ? [c.io.reuse_checks == null ? '—' : count(c.io.reused_blocks) + ' / ' + count(c.io.reuse_checks)] : []),
         ...['codec_dispatch','save','commit','read'].map(key => asTime(c.backend_ms?.[key]))]));
   });
 }

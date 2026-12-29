@@ -113,6 +113,8 @@ When compression produces a new stream that fails its byte check, both engines d
 
 For reads spanning two or more blocks of at least 32 KiB, the helper can verify and decode up to four records at once. The owner checks the allocation map and slot binding and copies the records out of SQLite in order. Each worker verifies the stored payload and checks the entire decoded block before copying the requested bytes. The helper reuses its write buffers. A short read, verification pass or partial overwrite can still use the serial path. [Read measurements](bench/live_read/) compare mapped allocation, scattered access, repeated scans and a separate scan after remount.
 
+Large writes use the same four workers for compression and the transport checksum. With deduplication enabled, a 2 MiB table in RAM suggests previous blocks. SmartDisk loads each candidate from the current image, validates it and compares every decoded byte before reusing it. A stale suggestion or a sampling collision can cause extra work. A damaged record causes an error. `metrics.reuse_checks` and `metrics.reused_blocks` count attempts and matches during this mount, including later rollbacks. Use offline **Verify** for actual savings. [See how the write options were compared](bench/relink/EXPERIMENTS.md).
+
 ### Limits and recovery
 
 - Virtual capacity is a ceiling. Actual available storage depends on free host space. The store checks a reserve of 2 GiB or 5% of the host volume, whichever is smaller, before starting a batch. Other apps can still exhaust free space.

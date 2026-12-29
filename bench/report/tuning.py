@@ -10,6 +10,7 @@ HOST = ("logical_bytes", "buffer_bytes", "architecture", "macos")
 CPU = "process_user_ms process_system_ms children_user_ms children_system_ms process_peak_rss_bytes"
 MOUNT = "checkpoint_ms checkpoint_usage used_bytes metrics breakdown_ns"
 IO = ("reads", "writes", "syncs", "commits", "read_bytes", "written_bytes")
+REUSE = ("reuse_checks", "reused_blocks")
 HEAP = "heap_bytes_allocated heap_bytes_in_use heap_blocks_in_use"
 TIMERS = "read_ns write_ns commit_ns save_ns fetch_ns write_fetch_ns encode_ns checkpoint_ns write_commit_ns"
 PARTS = "codec_dispatch save write_fetch write_other read commit checkpoint backend"
@@ -69,11 +70,14 @@ def offline(row, config):
 def helper(row, timed, previous_peak):
     m = row["metrics"]
     keys = "errors peak_rss_bytes cpu_ms user_cpu_us system_cpu_us " + " ".join(IO)
+    if any(key in m for key in REUSE):
+        keys += " " + " ".join(REUSE)
     fields(m, keys + (" " + TIMERS if timed else ""), HEAP)
     require(all(integer(value) for k, value in m.items() if k != "cpu_ms") and m["errors"] == 0
             and m["peak_rss_bytes"] >= previous_peak and m["written_bytes"] >= m["writes"] > 0
             and m["read_bytes"] >= m["reads"] and (m["reads"] == 0) == (m["read_bytes"] == 0)
             and m.get("heap_bytes_in_use", 0) <= m.get("heap_bytes_allocated", 2**63)
+            and m.get("reused_blocks", 0) <= m.get("reuse_checks", 0)
             and duration(m["cpu_ms"]) and m["cpu_ms"] == (m["user_cpu_us"] + m["system_cpu_us"]) / 1000,
             "invalid rewrite helper counters")
     parts = row["breakdown_ns"]
@@ -96,7 +100,8 @@ def helper(row, timed, previous_peak):
 
 def validate(run):
     fields(run, "schema verified engine config edits logical_bytes architecture macos buffer_bytes "
-                "timing_counters initial_physical_bytes samples readback remount_readback first_verify final_verify")
+                "timing_counters initial_physical_bytes samples readback remount_readback first_verify final_verify",
+           "source_sha256")
     engine, cfg, timed = run["engine"], run["config"], run["timing_counters"]
     size, edits, samples = run["logical_bytes"], run["edits"], run["samples"]
     previous = run["initial_physical_bytes"]
@@ -173,11 +178,16 @@ def summarize(case):
         result[key] = median(row[key] for row in edits)
     if mounted:
         checks = [row["checkpoint_ms"] for row in edits]
+        reuse = ["reuse_checks" in row["metrics"] for row in edits]
+        require(all(reuse) or not any(reuse), "different reuse counters within a case")
+        if all(reuse):
+            require(first["config"]["shared_blocks"] or all(row["metrics"]["reuse_checks"] == 0 for row in edits),
+                    "reuse on an unshared volume")
         result.update(checkpoint_ms=median(checks), checkpoint_range_ms=[min(checks), max(checks)],
                       helper_cpu_ms=median(row["metrics"]["cpu_ms"] for row in edits),
                       peak_rss_mib=median(r["samples"][-1]["metrics"]["peak_rss_bytes"] for r in runs) / MIB,
                       final_mb=median(r["final_verify"]["physical_bytes"] for r in runs) / 1e6,
-                      io={k: median(row["metrics"][k] for row in edits) for k in IO})
+                      io={k: median(row["metrics"][k] for row in edits) for k in IO + (REUSE if all(reuse) else ())})
         if first["timing_counters"]:
             result["backend_ms"] = {k: median(row["breakdown_ns"][k] for row in edits) / 1e6 for k in PARTS.split()}
     return result
@@ -194,7 +204,7 @@ def collect(raw):
         title(group["name"])
         require(group["name"] not in names and type(group["cases"]) is list, "duplicate or invalid tuning group")
         names.add(group["name"])
-        counts, cases = set(), []
+        counts, cases, bound = set(), [], set()
         for case in group["cases"]:
             fields(case, "id label runs")
             title(case["label"])
@@ -204,6 +214,9 @@ def collect(raw):
             first = case["runs"][0]
             for run in case["runs"]:
                 validate(run)
+                bound.add("source_sha256" in run)
+                if "source_sha256" in run:
+                    require(run["source_sha256"] == raw["artifact_sha256"], "different rewrite input digest")
                 identity = {k: run[k] for k in HOST}
                 host = host or identity
                 require(identity == host, "different rewrite input size, buffer or host")
@@ -211,10 +224,12 @@ def collect(raw):
                         "different settings within a tuning case")
                 counts.add((len(case["runs"]), run["edits"]))
             cases.append(summarize(case))
+        require(len(bound) == 1, "partial rewrite digest verification")
         require(len(counts) == 1 and {c["engine"] == "native" for c in cases} == {True, False},
                 "unbalanced rewrite trials or missing control")
         trials, edits = counts.pop()
-        groups.append(dict(name=group["name"], trials=trials, edits_per_trial=edits, cases=cases))
+        groups.append(dict(name=group["name"], trials=trials, edits_per_trial=edits, cases=cases,
+                           verified_input=bound.pop()))
     return dict(artifact_sha256=raw["artifact_sha256"], groups=groups, **host)
 
 
@@ -249,9 +264,11 @@ def markdown(data):
     ]
     for group in report["groups"]:
         count, edits = group["trials"], group["edits_per_trial"]
+        note = ("Each readback verified the input digest." if group["verified_input"] else
+                "The run plan supplies the common input digest. These earlier trials checked file length and bytes.")
         lines += [f'### {group["name"]}', "",
                   f"Per case, {count} fresh {'trial' if count == 1 else 'trials'} × {edits} "
-                  f"{'edit' if edits == 1 else 'edits'} = {count * edits} timed replacements.", "",
+                  f"{'edit' if edits == 1 else 'edits'} = {count * edits} timed replacements. {note}", "",
                   "| Case | Storage | Seed ms | Edit ms | Checkpoint ms | Helper CPU ms | Peak RSS MiB | Checkpoint / final MB |",
                   "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
         for case in group["cases"]:
@@ -277,4 +294,10 @@ def markdown(data):
                 cells.extend(f"{parts[k]:.2f}" if parts else "—" for k in PARTS.split())
                 lines.append("| " + " | ".join(cells) + " |")
         lines.append("")
+        for case in group["cases"]:
+            io = case["io"]
+            if io and "reuse_checks" in io:
+                lines.extend([f'{case["label"]} verified a median {io["reused_blocks"]:,g} exact matches per edit '
+                              f'and checked {io["reuse_checks"]:,g} candidates. These counts measure avoided '
+                              'compression work. Disk savings depend on the final stored references.', ""])
     return lines

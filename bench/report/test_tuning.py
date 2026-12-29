@@ -52,6 +52,36 @@ def fixture():
 
 
 class TuningTests(unittest.TestCase):
+    def test_pinned_digest_must_match_the_whole_group(self):
+        raw = fixture()
+        for case in raw["groups"][0]["cases"]:
+            for run in case["runs"]:
+                run["source_sha256"] = raw["artifact_sha256"]
+        self.assertTrue(tuning.collect(raw)["groups"][0]["verified_input"])
+        run["source_sha256"] = "d" * 64
+        with self.assertRaises(ValueError):
+            tuning.collect(raw)
+        del run["source_sha256"]
+        with self.assertRaises(ValueError):
+            tuning.collect(raw)
+
+    def test_optional_verified_reuse_counts(self):
+        raw = fixture()
+        runs = raw["groups"][0]["cases"][1]["runs"]
+        for run in runs:
+            for i, row in enumerate(run["samples"]):
+                row["metrics"].update(reuse_checks=20, reused_blocks=12 + 2 * i)
+        data = tuning.collect(raw)
+        self.assertEqual(data["groups"][0]["cases"][1]["io"]["reused_blocks"], 15)
+        self.assertIn("15 exact matches", "\n".join(tuning.markdown({"tuning": data})))
+        metrics = runs[0]["samples"][1]["metrics"]
+        metrics["reused_blocks"] = 21
+        with self.assertRaises(ValueError):
+            tuning.collect(raw)
+        del metrics["reused_blocks"]
+        with self.assertRaises(ValueError):
+            tuning.collect(raw)
+
     def test_seed_separated_edits_pooled_and_nested_timers(self):
         raw = fixture()
         before = deepcopy(raw)
