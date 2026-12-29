@@ -51,6 +51,7 @@ struct VolumeMetrics: Codable {
     let heap_bytes_in_use, heap_blocks_in_use, heap_bytes_allocated: UInt64?
     let reads, writes, read_bytes, written_bytes, syncs, commits, errors: UInt64
     let encoding_fallbacks: UInt64?
+    let reuse_checks, reused_blocks: UInt64?
     let first_error, first_operation, first_stage, first_sqlite: Int32?
     let first_offset, first_length: UInt64?
     // Cumulative uptime, with nesting described by SDImageCounters. Older
@@ -80,6 +81,8 @@ struct VolumeMetrics: Codable {
         commits = counters.commits
         errors = counters.errors
         encoding_fallbacks = counters.encoding_fallbacks
+        reuse_checks = counters.reuse_checks
+        reused_blocks = counters.reused_blocks
         first_error = counters.first_error
         first_operation = counters.first_operation
         first_stage = counters.first_stage

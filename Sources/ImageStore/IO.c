@@ -130,7 +130,8 @@ int sdi_read(void *context, uint64_t offset, void *dst, size_t length) {
     return error;
 }
 
-static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_t length) {
+static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_t length,
+                        void (*task)(void *), void *argument) {
     int error = batch_state(s, 0);
     if (error) return error;
     if (sqlite3_get_autocommit(s->db)) {
@@ -161,7 +162,7 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
     // caller can fetch a partial block or save a result to SQLite.
     uint64_t fetched = s->counters.fetch_ns;
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    int ok = sdi_encode_request(s, offset, src, length);
+    int ok = sdi_encode_request(s, offset, src, length, task, argument);
     s->counters.encode_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     s->counters.write_fetch_ns += s->counters.fetch_ns - fetched;
     if (ok != 1) memcpy(s->allocated + first, before, bytes);
@@ -181,6 +182,11 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
 }
 
 int sdi_write(void *context, uint64_t offset, const void *src, size_t length) {
+    return sdi_write_with_task(context, offset, src, length, NULL, NULL);
+}
+
+int sdi_write_with_task(void *context, uint64_t offset, const void *src, size_t length,
+                        void (*task)(void *), void *argument) {
     SDImageStore *s = context;
     if (!valid_range(s, offset, src, length)) return EINVAL;
     if (!length) return 0;
@@ -188,7 +194,7 @@ int sdi_write(void *context, uint64_t offset, const void *src, size_t length) {
     s->failure = (SDIFailure){SDI_TRANSACTION, 0};
     uint64_t committed = s->counters.commit_ns;
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    int error = write_locked(s, offset, src, length);
+    int error = write_locked(s, offset, src, length, task, argument);
     s->counters.write_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     s->counters.write_commit_ns += s->counters.commit_ns - committed;
     s->counters.writes++;

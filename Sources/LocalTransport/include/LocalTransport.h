@@ -13,7 +13,10 @@ typedef struct SDTransport SDTransport;
 // Each callback completes the entire transfer or returns a positive errno.
 // The server serializes callbacks. Keep the context alive until stop succeeds.
 typedef int (*SDRead)(void *context, uint64_t offset, void *bytes, size_t length);
-typedef int (*SDWrite)(void *context, uint64_t offset, const void *bytes, size_t length);
+// A fresh large request may offer an independent read-only checksum task.
+// The writer may skip it or run it once, finishing before returning.
+typedef int (*SDWrite)(void *context, uint64_t offset, const void *bytes, size_t length,
+                       void (*task)(void *), void *argument);
 typedef int (*SDSync)(void *context);
 
 // Returns NULL and sets errno on failure. A successful mount exposes exactly

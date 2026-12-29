@@ -8,6 +8,7 @@
 typedef struct {
     SDCallback callback;
     SDImageBuffers *buffers;
+    const uint8_t *record;
     SDHash expected;
     int32_t encoded;
     size_t begin, count;
@@ -28,7 +29,7 @@ int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t cap
     Decoder *job = (Decoder *)target;
     if (!job->verified || job->received || slot || !dst || job->encoded < 0 ||
         (size_t)job->encoded > capacity) return -1;
-    if (job->encoded) memcpy(dst, job->buffers->check, (size_t)job->encoded);
+    if (job->encoded) memcpy(dst, job->record, (size_t)job->encoded);
     job->received = true;
     return job->encoded;
 }
@@ -38,7 +39,7 @@ static void decode_one(void *context, size_t i) {
     SDImageBuffers *b = job->buffers;
     if (job->encoded) {
         uint8_t actual[CC_SHA256_DIGEST_LENGTH];
-        if (!CC_SHA256(b->check, (CC_LONG)job->encoded, actual) ||
+        if (!CC_SHA256(job->record, (CC_LONG)job->encoded, actual) ||
             memcmp(actual, job->expected.bytes, sizeof(actual))) return;
     }
     job->verified = true;
@@ -46,6 +47,17 @@ static void decode_one(void *context, size_t i) {
     // the requested portion. Each job owns a disjoint output range.
     job->ok = sd_buffered_read(b, (uintptr_t)job, b->block_bytes, b->block_bytes,
                                job->begin, job->output, job->count, job->policy) == 1 && job->received;
+}
+
+// A speculative match takes the same payload and decoded integrity path as a
+// user read. The candidate record and the lane's buffers are disjoint.
+int sdi_compare_record(SDImageBuffers *b, uint32_t policy, const uint8_t *record, int32_t length,
+                       SDHash expected, const uint8_t *original) {
+    Decoder job = {.callback = {SD_DECODER}, .buffers = b, .record = record, .encoded = length,
+                   .expected = expected, .policy = policy, .output = b->check, .count = b->block_bytes};
+    decode_one(&job, 0);
+    if (!job.ok) return -1;
+    return !memcmp(b->check, original, b->block_bytes);
 }
 
 int sdi_decode_request(SDImageStore *s, uint64_t off, uint8_t *dst, size_t length) {
@@ -64,7 +76,7 @@ int sdi_decode_request(SDImageStore *s, uint64_t off, uint8_t *dst, size_t lengt
             SDImageBuffers *b = i ? &s->parallel[i - 1] : &s->buffers;
             size_t begin = off % size;
             size_t count = length < size - begin ? length : size - begin;
-            jobs[i] = (Decoder){.callback = {SD_DECODER}, .buffers = b, .begin = begin, .count = count,
+            jobs[i] = (Decoder){.callback = {SD_DECODER}, .buffers = b, .record = b->check, .begin = begin, .count = count,
                                 .output = dst, .policy = s->config.policy};
             // The encoder's round-trip scratch is idle during a read. It keeps
             // a private copy valid after the SQLite statement has been reset.

@@ -44,6 +44,10 @@ typedef struct {
     // or zero if the failure did not come from SQLite.
     int32_t first_error, first_operation, first_stage, first_sqlite;
     uint64_t first_offset, first_length;  // Request bytes, zero for barriers
+    // Attempts on the current handle, including work later rolled back.
+    // Reuse avoids encoding a verified duplicate. Space savings are measured
+    // separately from the offline object's reference count.
+    uint64_t reuse_checks, reused_blocks;
 } SDImageCounters;
 const char *sdi_engine(void);
 const char *sdi_revision(void);
@@ -56,6 +60,10 @@ int sdi_open(const char *path, SDImageStore **out);
 int sdi_import_seed(SDImageStore *store, const char *path);
 int sdi_read(void *store, uint64_t offset, void *dst, size_t length);
 int sdi_write(void *store, uint64_t offset, const void *src, size_t length);
+// A large transfer can run one independent read-only task on an encoder lane.
+// The optional task may be skipped and never outlives this call.
+int sdi_write_with_task(void *store, uint64_t offset, const void *src, size_t length,
+                        void (*task)(void *), void *argument);
 int sdi_sync(void *store);
 int sdi_checkpoint(SDImageStore *store);
 int sdi_compact(SDImageStore *store);

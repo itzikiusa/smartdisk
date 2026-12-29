@@ -301,6 +301,16 @@ function safety() {
     metrics.fallback_configs = 'engine, codec and sharing combinations with injected compression failures';
     metrics.fallback_reopens = 'close and reopen checks of the resulting data';
   }
+  if (data.tests.write_configs) {
+    metrics.guarded_writes = 'writes from read-only buffers followed by full image comparisons';
+    metrics.aborted_writes = 'failed requests rolled back while preserving pending data';
+    metrics.write_reopens = 'guarded write reopens checked against all expected bytes';
+  }
+  if (data.tests.reuse_configs) {
+    metrics.reuse_images = 'full image comparisons for reuse and rollback';
+    metrics.rejected_candidates = 'damaged reuse candidates rejected without changing data';
+    metrics.task_checks = 'multi-batch requests with one transport task each';
+  }
   if (data.tests.range_configs) {
     metrics.read_ranges = 'read ranges checked against original bytes with guards at both ends';
     metrics.rejected_reads = 'reads rejected after altered, missing or incorrectly decoded records';

@@ -47,7 +47,8 @@ typedef struct {
     uint8_t request[SD_MAX_RPC], reply[SD_MAX_RPC];
     size_t length;
     uint8_t disk[SD_PAYLOAD + 4096];
-    unsigned reads, writes, syncs;
+    unsigned reads, writes, syncs, task_calls;
+    bool skip_task;
     int write_error, sync_error;
 } Fixture;
 
@@ -59,11 +60,16 @@ static int load(void *context, uint64_t off, void *dst, size_t n) {
     return 0;
 }
 
-static int store(void *context, uint64_t off, const void *src, size_t n) {
+static int store(void *context, uint64_t off, const void *src, size_t n,
+                 void (*task)(void *), void *argument) {
     Fixture *f = context;
     assert(off <= sizeof f->disk && n <= sizeof f->disk - off);
     ++f->writes;
     if (f->write_error) return f->write_error;
+    if (task) {
+        ++f->task_calls;
+        if (!f->skip_task) task(argument);
+    }
     memcpy(f->disk + off, src, n);
     return 0;
 }
@@ -125,8 +131,10 @@ static size_t execute(Fixture *f, SDTransport *s) {
 
 static void check_size(Fixture *f, SDTransport *s, uint32_t n) {
     memset(f->disk, 0x55, sizeof f->disk);
+    unsigned tasks = f->task_calls;
     const uint8_t *payload = write_request(f, s, n, n, 1, 0xee);
     assert(execute(f, s) == 24 + SD_WRITE_REPLY && !word(f, 6));
+    assert(f->task_calls == tasks + (n >= K256));
     assert(word(f, 36) == n && word(f, 37) == 2);
     assert(!memcmp(f->disk + 7, payload, n) && f->disk[6] == 0x55 && f->disk[7 + n] == 0x55);
     request(f, s, n + SD_PAYLOAD, READ, 7, n);
@@ -192,6 +200,7 @@ static void failures(Fixture *f, SDTransport *s) {
 
 static void replay(Fixture *f, SDTransport *s) {
     unsigned writes = f->writes, syncs = f->syncs;
+    unsigned tasks = f->task_calls;
     uint8_t saved[24 + SD_WRITE_REPLY];
     write_request(f, s, 20, SD_PAYLOAD, 2, 1);
     assert(execute(f, s) == sizeof saved && !word(f, 6));
@@ -201,8 +210,15 @@ static void replay(Fixture *f, SDTransport *s) {
     assert(execute(f, s) == sizeof saved && !word(f, 6) && f->disk[6 + SD_PAYLOAD] == 2);
     write_request(f, s, 20, SD_PAYLOAD, 0, 2);
     assert(execute(f, s) == sizeof saved && !word(f, 6) && !word(f, 37));
+    assert(f->task_calls == tasks + 1);
+    // A writer without a spare lane skips the task. The RPC worker must
+    // still finish the digest before remembering this successful request.
+    f->skip_task = true;
     write_request(f, s, 21, SD_PAYLOAD, 0, 3);
     assert(execute(f, s) == sizeof saved && !word(f, 6));
+    f->skip_task = false;
+    assert(execute(f, s) == sizeof saved && !word(f, 6));
+    assert(f->task_calls == tasks + 2);
     assert(f->writes == writes + 4 && f->syncs == syncs + 2);
 
     write_request(f, s, 20, SD_PAYLOAD, 0, 2);
@@ -213,6 +229,7 @@ static void replay(Fixture *f, SDTransport *s) {
     f->sync_error = 0;
     assert(execute(f, s) == sizeof saved && !memcmp(saved, f->reply, sizeof saved));
     assert(f->disk[6 + SD_PAYLOAD] == 3 && f->writes == writes + 4 && f->syncs == syncs + 4);
+    assert(f->task_calls == tasks + 2);
     request(f, s, 22, COMMIT, 0, 0);
     assert(execute(f, s) == 152 && !word(f, 6) && f->syncs == syncs + 5);
 }

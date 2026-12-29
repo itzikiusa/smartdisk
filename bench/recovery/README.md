@@ -12,6 +12,8 @@ The script links the actual image store and selected engine. Build with `scripts
 
 ## What is covered
 
+- Guarded, read-only inputs end at an inaccessible page or begin immediately after one. The test writes single bytes and aligned and unaligned ranges through 2 MiB plus three bytes. It compares the entire 3 MiB image after each request. Six injected SQL failures per setting must roll back every block in the request while retaining an earlier pending write, even after checkpoint and reopen.
+
 - Raw, LZ4, LZFSE and LZBitmap run with direct blocks and with deduplication. macOS 27 adds LZMesh and LZRaven.
 - On macOS 27 a separate build simulates the earlier codec set. It must refuse to create, describe or open either new format and leave the database and its pending WAL byte-identical after a writer is killed. The regular build then checks every recovered byte. This tests the compatibility branch on a newer Mac.
 - A sparse 4 TiB image exercises ten independent windows, including the 2 and 4 GiB boundaries, 70 and 180 GB, and the last byte. Check neighboring holes, retry partial writes and reopen across twelve configurations. This tests large addresses with only a small number of populated blocks.
@@ -35,6 +37,10 @@ The fallback probe injects zero-length and wrong-byte verification decodes acros
 ### Reading several blocks together
 
 The [range probe](reads.c) mixes holes, incompressible records, compressed data and duplicates. It covers 32, 64 and 128 KiB blocks, with and without sharing. Each configuration checks 214 ranges against an independent byte array and validates guard bytes on both sides. It also requires 64 failed reads for altered compressed or raw payloads, missing records, incorrect slot checksums and decoder failures, including a change outside a requested partial range. The final steps alternate reads with unaligned writes, reopen and verify the full image.
+
+### Checking block reuse
+
+The [reuse probe](reuse.c) checks a full 3 MiB image after each operation. It deliberately changes the last byte of every block while preserving every sampled byte. It tests stale suggestions after serial writes, holes and rolled-back transactions. A candidate with a damaged payload, incorrect slot seal, missing mapping or incorrect decoded byte must abort the request. The probe also checks repeated high-entropy data, the single transport callback across three batches and reopening without any in-memory index. The same workloads run with sharing disabled.
 
 ## Interpreting the direct benchmark
 

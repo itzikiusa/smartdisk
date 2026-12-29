@@ -24,7 +24,10 @@ static int load(void *ctx, uint64_t offset, void *bytes, size_t len) {
     return 0;
 }
 
-static int store(void *ctx, uint64_t offset, const void *bytes, size_t len) {
+static int store(void *ctx, uint64_t offset, const void *bytes, size_t len,
+                 void (*task)(void *), void *argument) {
+    (void)argument;
+    assert(!task);
     (void)ctx;
     assert(offset <= sizeof disk && len <= sizeof disk - offset);
     ++writes;

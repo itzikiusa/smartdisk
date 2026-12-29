@@ -350,6 +350,14 @@ def files_and_checks(data):
         yield (f'- The [fallback tests](../bench/recovery/fallback.c) reopened and checked data '
                f'{t["fallback_reopens"]:,} times in {t["fallback_configs"]} combinations of engine, '
                'codec and sharing policy, including rollback when storing the original block failed.')
+    if "write_configs" in t:
+        yield (f'- [Guarded writes](../bench/recovery/writes.c) matched the entire reference image after '
+               f'{t["guarded_writes"]:,} writes, {t["aborted_writes"]:,} SQL rollbacks and '
+               f'{t["write_reopens"]:,} reopens across {t["write_configs"]:,} configurations.')
+    if "reuse_configs" in t:
+        yield (f'- [Block reuse](../bench/recovery/reuse.c) passed {t["reuse_images"]:,} full image comparisons, '
+               f'rejected {t["rejected_candidates"]:,} damaged candidates and completed one transport '
+               f'task per request in {t["task_checks"]:,} multi-batch transfers.')
     if "range_configs" in t:
         yield (f'- [Read tests](../bench/recovery/reads.c) matched {t["read_ranges"]:,} byte ranges against '
                f'a reference array and rejected {t["rejected_reads"]:,} reads with missing or damaged '

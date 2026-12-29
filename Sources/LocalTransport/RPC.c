@@ -260,6 +260,25 @@ static void read_image(SDTransport *s, int object, uint32_t status, Input *x, Ou
     } else pad(o, count);
 }
 
+typedef struct {
+    const uint8_t *args;
+    CC_LONG length;
+    uint8_t *digest;
+    bool done;
+} SDWriteHash;
+
+static void hash_write(void *context) {
+    SDWriteHash *job = context;
+    CC_SHA256(job->args, job->length, job->digest);
+    job->done = true;
+}
+
+static bool has_xid(const SDWriteCache *cache, uint32_t xid) {
+    for (size_t i = 0; i < cache->count; i++)
+        if (cache->xids[i] == xid) return true;
+    return false;
+}
+
 static const SDWriteReply *find_write(const SDWriteCache *cache, uint32_t xid, const uint8_t *digest) {
     for (size_t i = 0; i < cache->count; ++i) {
         if (cache->xids[i] == xid &&
@@ -298,10 +317,18 @@ static void write_image(SDTransport *s, uint32_t xid, int object, uint32_t statu
         if (!status && count) {
             // The only valid object here is this transport's disk.raw. Include
             // offset, count, stability, data length and bytes, excluding XDR pad.
-            CC_SHA256(args, (CC_LONG)(bytes.data + count - args), digest);
-            previous = find_write(&s->writes, xid, digest);
+            SDWriteHash job = {args, (CC_LONG)(bytes.data + count - args), digest, false};
+            // The RPC worker owns the replay cache. A known XID must be
+            // checked in full before writing. For a new XID we can overlap
+            // the exact same digest with encoding, then join before reply.
+            if (count < 256 * 1024 || has_xid(&s->writes, xid)) {
+                hash_write(&job);
+                previous = find_write(&s->writes, xid, digest);
+            }
             if (!previous) {
-                status = nfs_error(s->write(s->context, offset, bytes.data, count));
+                status = nfs_error(s->write(s->context, offset, bytes.data, count,
+                                            job.done ? NULL : hash_write, &job));
+                if (!status && !job.done) hash_write(&job);
                 if (!status) s->modified = s->changed = now();
             }
         }

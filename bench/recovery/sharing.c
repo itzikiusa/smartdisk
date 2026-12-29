@@ -141,11 +141,16 @@ static void timing(void) {
         assert(sdi_write(s, off, image, CAP) == 0);
     SDImageCounters full = sample(s, start);
     assert(full.save_ns && full.commit_ns && full.commit_ns == full.write_commit_ns);
-    assert(!full.fetch_ns && !full.read_ns && !full.checkpoint_ns);
+    // The first four slots seed the table. Each later block reads its
+    // candidate once. All of those fetches belong to the write interval.
+    assert(full.reuse_checks == (config.capacity - CAP) / config.block_size);
+    assert(full.reused_blocks == full.reuse_checks);
+    assert(full.fetch_ns && full.fetch_ns == full.write_fetch_ns && !full.read_ns && !full.checkpoint_ns);
 
     assert(sdi_write(s, 1, "y", 1) == 0);
     SDImageCounters edit = sample(s, start);
-    assert(edit.fetch_ns && edit.fetch_ns == edit.write_fetch_ns && !edit.read_ns);
+    assert(edit.fetch_ns > full.fetch_ns && edit.fetch_ns == edit.write_fetch_ns && !edit.read_ns);
+    assert(edit.reuse_checks == full.reuse_checks && edit.reused_blocks == full.reused_blocks);
     assert(sdi_sync(s) == 0);
     SDImageCounters sync = sample(s, start);
     assert(sync.commit_ns > edit.commit_ns && sync.write_commit_ns == full.write_commit_ns);

@@ -83,7 +83,7 @@ final class Service {
         try check(sdi_open(workspace.image, &backend), "Opening the backing image")
         guard let backend else { throw Problem("The image could not be opened.") }
         server = sd_transport_start(workspace.config.capacity, UnsafeMutableRawPointer(backend),
-                                    sdi_read, sdi_write, sdi_sync)
+                                    sdi_read, sdi_write_with_task, sdi_sync)
         guard let server else { throw Problem("Could not start the private local transport.") }
         try check(sd_transport_mount(server, workspace.transport), "Mounting the private image transport")
         try DiskTool.run(["image", "attach", "--nobrowse", "--mountPoint", workspace.mountpoint,

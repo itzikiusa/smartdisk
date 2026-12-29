@@ -187,6 +187,8 @@ int sdi_close(SDImageStore *image) {
 // The probe must not consume image data or run another offline operation.
 int sdi_read(void *s, uint64_t off, void *buf, size_t len) { _exit(93); }
 int sdi_write(void *s, uint64_t off, const void *buf, size_t len) { _exit(93); }
+int sdi_write_with_task(void *s, uint64_t off, const void *buf, size_t len,
+                        void (*task)(void *), void *argument) { _exit(93); }
 int sdi_sync(void *s) { _exit(93); }
 int sdi_create(const char *s, SDImageConfig c, SDImageStore **out) { _exit(93); }
 int sdi_import_seed(SDImageStore *s, const char *path) { _exit(93); }

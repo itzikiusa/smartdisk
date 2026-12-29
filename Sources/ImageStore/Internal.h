@@ -18,12 +18,15 @@ typedef struct { uint8_t bytes[32]; } SDHash;
 // never access the SQLite connection, allocation map or counters.
 typedef struct { enum { SD_STORE, SD_ENCODER, SD_DECODER } kind; } SDCallback;
 enum { SD_LANES = 4 };
+typedef struct { uint64_t sample, slot; } SDReuseHint;
 struct SDImageStore {
     SDCallback callback;
     sqlite3 *db;
     SDImageConfig config;
     SDImageBuffers buffers;
     SDImageBuffers parallel[SD_LANES - 1];
+    uint8_t *payloads;
+    SDReuseHint *hints;
     SDImageCounters counters;
     sqlite3_stmt *statements[STATEMENT_COUNT];
     pthread_mutex_t mutex;
@@ -64,7 +67,10 @@ int sdi_decode_request(SDImageStore *s, uint64_t off, uint8_t *dst, size_t lengt
 // A non-null digest defers payload verification to the decoder lane. The
 // record must not be used until the lane has checked the entire digest.
 int32_t sdi_fetch_record(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t capacity, SDHash *digest);
-int sdi_encode_request(SDImageStore *s, uint64_t off, const uint8_t *src, size_t length);
+int sdi_compare_record(SDImageBuffers *buffers, uint32_t policy, const uint8_t *record, int32_t length,
+                       SDHash expected, const uint8_t *original);
+int sdi_encode_request(SDImageStore *s, uint64_t off, const uint8_t *src, size_t length,
+                       void (*task)(void *), void *argument);
 int32_t sdi_save_block(SDImageStore *s, uint64_t slot, const uint8_t *data, size_t length,
                        const SDHash *precomputed);
 

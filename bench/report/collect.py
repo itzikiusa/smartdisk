@@ -299,6 +299,16 @@ def correctness(checks):
             expected = dict(range_configs=3 * n, read_ranges=3 * n * 214, rejected_reads=3 * n * 64)
             require(all(checks[e].get("ranges") == expected for e in ENGINES), "incomplete read coverage")
             totals.update({k: 2 * v for k, v in expected.items()})
+        if any("guarded" in checks[e] for e in ENGINES):
+            count = (n + 2) * 3
+            expected = dict(write_configs=count, guarded_writes=56 * count, aborted_writes=6 * count,
+                            write_reopens=7 * count)
+            require(all(checks[e].get("guarded") == expected for e in ENGINES), "incomplete write coverage")
+            totals.update({k: 2 * v for k, v in expected.items()})
+        if any("reuse" in checks[e] for e in ENGINES):
+            expected = dict(reuse_configs=3 * n, reuse_images=48 * n, rejected_candidates=6 * n, task_checks=3 * n)
+            require(all(checks[e].get("reuse") == expected for e in ENGINES), "incomplete reuse coverage")
+            totals.update({k: 2 * v for k, v in expected.items()})
     require(checks["ejection"]["verified"] and not checks["ejection"]["mounted"], "failed simulated eject")
     totals["simulated_ejects"] = len(checks["ejection"]["cases"])
     counts = checks["interop"]["counts"]

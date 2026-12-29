@@ -40,6 +40,29 @@ def read_ranges(path, configs):
     return dict(range_configs=total, read_ranges=ranges, rejected_reads=errors)
 
 
+def guarded_writes(path, configs):
+    pattern = r"Verified (\d+) guarded writes, (\d+) rollbacks and (\d+) reopens in (\d+) configurations\."
+    matches = re.findall(pattern, path.read_text())
+    require(len(matches) == 1, "missing guarded writes")
+    writes, aborts, reopens, total = map(int, matches[0])
+    # Three block sizes per codec/sharing pair, plus raw with and without sharing.
+    require(total == (configs + 2) * 3 and writes == total * 56 and aborts == total * 6
+            and reopens == total * 7, "incomplete guarded write coverage")
+    return dict(write_configs=total, guarded_writes=writes, aborted_writes=aborts, write_reopens=reopens)
+
+
+def reuse_checks(path, configs):
+    pattern = (r"Verified (\d+) reuse comparisons, (\d+) rejected candidates and (\d+) tasks "
+               r"in (\d+) configurations\.")
+    matches = re.findall(pattern, path.read_text())
+    require(len(matches) == 1, "missing reuse checks")
+    compared, rejected, tasks, total = map(int, matches[0])
+    # Four injected failures on each sharing-enabled configuration.
+    require(total == configs * 3 and rejected == total * 2 and compared == total * 14 + rejected
+            and tasks == total, "incomplete reuse checks")
+    return dict(reuse_configs=total, reuse_images=compared, rejected_candidates=rejected, task_checks=tasks)
+
+
 def checks(folder):
     require((folder / "passed.txt").read_text().strip() == "Passed SmartDisk checks (mounted=1, stress=1).",
             "requires a completed mounted stress run")
@@ -55,6 +78,8 @@ def checks(folder):
         report["abi"] = abi(folder / (name + "-build.log"), name)
         report["fallback"] = fallback(folder / (name + "-direct.log"))
         report["ranges"] = read_ranges(folder / (name + "-direct.log"), report["fallback"]["fallback_configs"])
+        report["guarded"] = guarded_writes(folder / (name + "-direct.log"), report["fallback"]["fallback_configs"])
+        report["reuse"] = reuse_checks(folder / (name + "-direct.log"), report["fallback"]["fallback_configs"])
         success = "Verified two mounted storage policies and three selected files after remount."
         require((folder / (name + "-copy.log")).read_text().count(success) == 1,
                 "missing mounted copy verification")

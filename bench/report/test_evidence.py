@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from archive import abi, encode, fallback, read_ranges
+from archive import abi, encode, fallback, guarded_writes, read_ranges, reuse_checks
 from collect import codec_replay, gui_trials, projects, scale_check, SIDES
 from performance import original_builds
 
@@ -41,6 +41,29 @@ class EvidenceTests(unittest.TestCase):
                 log.write_text(bad)
                 with self.assertRaises(ValueError):
                     fallback(log)
+
+    def test_guarded_writes_include_raw_controls_and_all_reopens(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "direct.log"
+            line = "Verified 2016 guarded writes, 216 rollbacks and 252 reopens in 36 configurations.\n"
+            log.write_text(line)
+            self.assertEqual(guarded_writes(log, 10)["aborted_writes"], 216)
+            for bad in ("", line * 2, line.replace("252", "251"), line.replace("216", "210")):
+                log.write_text(bad)
+                with self.assertRaises(ValueError):
+                    guarded_writes(log, 10)
+
+    def test_reuse_requires_all_image_comparisons_and_rejections(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "direct.log"
+            line = "Verified 480 reuse comparisons, 60 rejected candidates and 30 tasks in 30 configurations.\n"
+            log.write_text(line)
+            self.assertEqual(reuse_checks(log, 10)["rejected_candidates"], 60)
+            for bad in ("", line * 2, line.replace("480", "479"), line.replace("60", "59"),
+                        line.replace("30 tasks", "29 tasks")):
+                log.write_text(bad)
+                with self.assertRaises(ValueError):
+                    reuse_checks(log, 10)
 
     def test_read_ranges_require_matching_configuration_and_fault_counts(self):
         with tempfile.TemporaryDirectory() as root:

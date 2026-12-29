@@ -24,20 +24,13 @@ trap 'find "$work" -maxdepth 1 -type f -delete; rmdir "$work"' EXIT
 xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -DSD_TEST_LEGACY_CODECS -Wall -Wextra -Werror -O2 \
     -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/legacy.c \
     "$library" -lcompression -lsqlite3 -o "$work/legacy"
-xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
-    -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/probe.c \
-    "$library" -lcompression -lsqlite3 -o "$work/probe"
-xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
-    -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/sharing.c \
-    "$library" -lcompression -lsqlite3 -o "$work/sharing"
-xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
-    -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/fallback.c \
-    "$library" -lcompression -lsqlite3 -o "$work/fallback"
-xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
-    -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/reads.c \
-    "$library" -lcompression -lsqlite3 -o "$work/reads"
+for name in probe sharing fallback reads writes reuse; do
+    xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
+        -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c "bench/recovery/$name.c" \
+        "$library" -lcompression -lsqlite3 -o "$work/$name"
+done
 cd "$work"
 ./probe "$@"
-./sharing
-./fallback
-./reads
+for name in sharing fallback reads writes reuse; do
+    "./$name" >&2
+done

@@ -276,6 +276,8 @@ int sdi_close(SDImageStore *s) {
     int rc = sqlite3_close(s->db);
     close(s->host_fd);
     free(s->allocated);
+    free(s->payloads);
+    free(s->hints);
     for (size_t i = 0; i < SD_LANES - 1; i++) sd_buffers_destroy(&s->parallel[i]);
     sd_buffers_destroy(&s->buffers);
     pthread_mutex_destroy(&s->mutex);

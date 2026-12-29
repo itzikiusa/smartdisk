@@ -23,7 +23,9 @@ static int load(void *ctx, uint64_t off, void *buf, size_t len) {
     return got == (ssize_t)len ? 0 : got < 0 ? errno : EIO;
 }
 
-static int store(void *ctx, uint64_t off, const void *buf, size_t len) {
+static int store(void *ctx, uint64_t off, const void *buf, size_t len,
+                 void (*task)(void *), void *argument) {
+    if (task) task(argument);
     Backend *b = ctx;
     b->writes++;
     ssize_t put = pwrite(b->fd, buf, len, (off_t)off);

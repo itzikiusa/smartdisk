@@ -107,7 +107,9 @@ static int load(void *ctx, uint64_t off, void *data, size_t len) {
     (void)ctx; (void)off; (void)data; (void)len;
     return EIO;
 }
-static int store(void *ctx, uint64_t off, const void *data, size_t len) {
+static int store(void *ctx, uint64_t off, const void *data, size_t len,
+                 void (*task)(void *), void *argument) {
+    (void)task; (void)argument;
     (void)ctx; (void)off; (void)data; (void)len;
     return EIO;
 }
