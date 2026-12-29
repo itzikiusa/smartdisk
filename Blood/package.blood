@@ -6,7 +6,7 @@ Package {
         symbols: [
             "sd_image_read", "sd_image_write",
             "sd_image_read_reuse", "sd_image_write_reuse",
-            "sd_fetch_block", "sd_store_block", "sd_policy_available", "CC_SHA256",
+            "sd_fetch_block", "sd_store_block", "sd_store_original", "sd_policy_available", "CC_SHA256",
             "compression_encode_buffer", "compression_decode_buffer",
             "compression_encode_scratch_buffer_size", "compression_decode_scratch_buffer_size"
         ]

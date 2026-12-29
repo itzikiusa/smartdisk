@@ -28,9 +28,21 @@ SDImageCounters sdi_counters(SDImageStore *s) {
 
 // Keep an error visible to the owner after the OS retries the operation.
 // A subsequent successful flush cannot prove that a failed write was retried.
-static void note_error(SDImageStore *s, int error) {
+static void note_error(SDImageStore *s, int error, int operation, uint64_t offset, size_t length) {
+    if (!s->counters.first_error) {
+        s->counters.first_error = error;
+        s->counters.first_operation = operation;
+        s->counters.first_offset = offset;
+        s->counters.first_length = length;
+        s->counters.first_stage = s->failure.stage;
+        s->counters.first_sqlite = s->failure.sqlite;
+    }
     s->counters.errors++;
     s->counters.last_error = error;
+}
+
+static int transaction(SDImageStore *s, const char *sql) {
+    return sdi_io_result(s, SDI_TRANSACTION, sqlite3_exec(s->db, sql, NULL, NULL, NULL));
 }
 
 // SQLite can roll a transaction back implicitly, even on a read or on
@@ -49,7 +61,7 @@ int sdi_finish_batch(SDImageStore *s) {
     if (error || sqlite3_get_autocommit(s->db)) return error;
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (s->dirty) error = sdi_save_manifest(s);
-    if (!error) error = sdi_exec(s->db, "COMMIT");
+    if (!error) error = transaction(s, "COMMIT");
     s->counters.commit_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     if (error) return s->fatal = error;
     if (s->dirty) s->counters.commits++;
@@ -62,9 +74,10 @@ int sdi_sync(void *context) {
     SDImageStore *s = context;
     if (!s) return EINVAL;
     pthread_mutex_lock(&s->mutex);
+    s->failure = (SDIFailure){SDI_TRANSACTION, 0};
     int error = sdi_finish_batch(s);
     s->counters.syncs++;
-    if (error) note_error(s, error);
+    if (error) note_error(s, error, SDI_SYNC, 0, 0);
     pthread_mutex_unlock(&s->mutex);
     return error;
 }
@@ -72,13 +85,15 @@ int sdi_sync(void *context) {
 int sdi_checkpoint(SDImageStore *s) {
     if (!s) return EINVAL;
     pthread_mutex_lock(&s->mutex);
+    s->failure = (SDIFailure){SDI_TRANSACTION, 0};
     int error = sdi_finish_batch(s);
     if (!error) {
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-        error = sdi_sql_error(sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL));
+        int rc = sqlite3_wal_checkpoint_v2(s->db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+        error = sdi_io_result(s, SDI_SQL, rc);
         s->counters.checkpoint_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     }
-    if (error && error != EBUSY) note_error(s, error);
+    if (error && error != EBUSY) note_error(s, error, SDI_CHECKPOINT, 0, 0);
     pthread_mutex_unlock(&s->mutex);
     return error;
 }
@@ -95,7 +110,8 @@ int sdi_read_locked(SDImageStore *s, uint64_t off, void *dst, size_t size) {
         s->callback_error = 0;
         int ok = sd_buffered_read(&s->buffers, (uintptr_t)s, s->config.capacity, s->config.block_size,
                                   off, dst, size, s->config.policy);
-        error = batch_state(s, ok == 1 ? 0 : (s->callback_error ? s->callback_error : EIO));
+        if (ok != 1) error = s->callback_error ? s->callback_error : sdi_failure(s, SDI_ENGINE, EIO);
+        error = batch_state(s, error);
     }
     s->counters.read_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     return error;
@@ -106,9 +122,10 @@ int sdi_read(void *context, uint64_t offset, void *dst, size_t length) {
     if (!valid_range(s, offset, dst, length)) return EINVAL;
     if (!length) return 0;
     pthread_mutex_lock(&s->mutex);
+    s->failure = (SDIFailure){SDI_TRANSACTION, 0};
     int error = sdi_read_locked(s, offset, dst, length);
     s->counters.reads++;
-    if (error) note_error(s, error);
+    if (error) note_error(s, error, SDI_READ, offset, length);
     else s->counters.read_bytes += length;
     pthread_mutex_unlock(&s->mutex);
     return error;
@@ -121,9 +138,9 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
         // Capacity inside APFS is virtual. Keep space on the actual host for
         // WAL checkpoints, a clean eject and other apps, even on sparse images.
         struct statfs host;
-        if (fstatfs(s->host_fd, &host)) return errno;
-        if (host.f_bavail * (uint64_t)host.f_bsize < s->reserve) return ENOSPC;
-        error = sdi_exec(s->db, "BEGIN IMMEDIATE");
+        if (fstatfs(s->host_fd, &host)) return sdi_failure(s, SDI_HOST, errno);
+        if (host.f_bavail * (uint64_t)host.f_bsize < s->reserve) return sdi_failure(s, SDI_HOST, ENOSPC);
+        error = transaction(s, "BEGIN IMMEDIATE");
         if (error) return error;
     }
     // All mounted requests fit this undo buffer, including both boundary
@@ -132,8 +149,8 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
     size_t bytes = (offset + length - 1) / s->config.block_size / 8 - first + 1;
     uint8_t local[64];
     uint8_t *before = bytes <= sizeof local ? local : malloc(bytes);
-    if (!before) return ENOMEM;
-    error = sdi_exec(s->db, "SAVEPOINT request");
+    if (!before) return sdi_failure(s, SDI_HOST, ENOMEM);
+    error = transaction(s, "SAVEPOINT request");
     if (error) {
         if (before != local) free(before);
         return batch_state(s, error);
@@ -152,12 +169,13 @@ static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_
     if (before != local) free(before);
     if (ok != 1) {
         s->manifest = previous;
-        error = s->callback_error ? s->callback_error : EIO;
+        error = s->callback_error ? s->callback_error : sdi_failure(s, SDI_ENGINE, EIO);
+        // Rollback must not replace the original cause in the diagnostic.
         if (sqlite3_get_autocommit(s->db) ||
             sdi_exec(s->db, "ROLLBACK TO request; RELEASE request")) s->fatal = error;
         return batch_state(s, error);
     }
-    error = sdi_exec(s->db, "RELEASE request");
+    error = transaction(s, "RELEASE request");
     if (error) return s->fatal = error;
     s->dirty += length;
     return s->dirty >= 8 * 1024 * 1024 ? sdi_finish_batch(s) : batch_state(s, 0);
@@ -168,13 +186,14 @@ int sdi_write(void *context, uint64_t offset, const void *src, size_t length) {
     if (!valid_range(s, offset, src, length)) return EINVAL;
     if (!length) return 0;
     pthread_mutex_lock(&s->mutex);
+    s->failure = (SDIFailure){SDI_TRANSACTION, 0};
     uint64_t committed = s->counters.commit_ns;
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     int error = write_locked(s, offset, src, length);
     s->counters.write_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     s->counters.write_commit_ns += s->counters.commit_ns - committed;
     s->counters.writes++;
-    if (error) note_error(s, error);
+    if (error) note_error(s, error, SDI_WRITE, offset, length);
     else s->counters.written_bytes += length;
     pthread_mutex_unlock(&s->mutex);
     return error;

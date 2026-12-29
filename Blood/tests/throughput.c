@@ -36,6 +36,10 @@ int32_t sd_store_block(uint64_t ctx, uint64_t slot, const uint8_t *src, size_t c
     return 1;
 }
 
+int32_t sd_store_original(uint64_t ctx, uint64_t slot, const uint8_t *src, size_t n) {
+    return n == block && sd_store_block(ctx, slot, src, n);
+}
+
 static double seconds(void) {
     struct timespec t;
     assert(clock_gettime(CLOCK_MONOTONIC, &t) == 0);

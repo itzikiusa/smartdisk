@@ -65,6 +65,10 @@ int32_t sd_store_block(uint64_t context, uint64_t slot, const uint8_t *src, size
     return 1;
 }
 
+int32_t sd_store_original(uint64_t ctx, uint64_t slot, const uint8_t *src, size_t n) {
+    return n == storage.block && sd_store_block(ctx, slot, src, n);
+}
+
 static uint64_t number(const char *text, uint64_t limit) {
     if (*text < '0' || *text > '9') exit(invalid_arguments);
     errno = 0;

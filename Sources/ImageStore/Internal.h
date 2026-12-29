@@ -10,6 +10,9 @@
 #include <stdbool.h>
 
 enum SDStatement { FETCH, PUT, INTERN, DISCARD, OLD_SEAL, SET_MANIFEST, STATEMENT_COUNT };
+enum { SDI_READ = 1, SDI_WRITE, SDI_SYNC, SDI_CHECKPOINT };
+enum { SDI_SQL = 1, SDI_INTEGRITY, SDI_ENGINE, SDI_HOST, SDI_TRANSACTION };
+typedef struct { int stage, sqlite; } SDIFailure;
 typedef struct { uint8_t bytes[32]; } SDHash;
 // Each engine callback receives either the store (serial writes and reads)
 // or one preallocated encoder with no access to SQLite.
@@ -31,12 +34,26 @@ struct SDImageStore {
     size_t dirty;
     int host_fd;
     uint64_t reserve;
+    SDIFailure failure;  // Per-request scratch, accessed under the store mutex
     int callback_error;
     int fatal;
     bool new_image;
 };
 
 int sdi_sql_error(int rc);
+static inline int sdi_failure(SDImageStore *s, int stage, int error) {
+    s->failure = (SDIFailure){stage, 0};
+    return error;
+}
+
+// Capture the failing call's own result. A later reset or rollback can change
+// the connection error, and a failed codec operation has no SQLite result.
+static inline int sdi_io_result(SDImageStore *s, int stage, int rc) {
+    int error = sdi_sql_error(rc);
+    if (error) s->failure = (SDIFailure){stage, rc};
+    return error;
+}
+
 int sdi_connect_checked(const char *path, sqlite3 **db, int flags);
 int sdi_exec(sqlite3 *db, const char *sql);
 int sdi_finish_batch(SDImageStore *s);

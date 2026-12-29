@@ -153,6 +153,13 @@ final class InspectorTests: XCTestCase {
                     badChecksum[badChecksum.endIndex - 1] ^= 1
                     XCTAssertThrowsError(try packed.codec.decode(badChecksum, size: bytes.count))
                     XCTAssertThrowsError(try packed.codec.decode(packed.bytes, size: bytes.count - 1))
+                    var changed = bytes
+                    changed[changed.endIndex - 1] ^= 1
+                    for (candidate, original) in [(badChecksum, bytes), (packed.bytes, changed), (Data(), bytes)] {
+                        let fallback = codec.verifiedEncoding(candidate, original: original)
+                        XCTAssertEqual(fallback.codec, .raw)
+                        XCTAssertEqual(fallback.bytes, original)
+                    }
                 }
             }
         }

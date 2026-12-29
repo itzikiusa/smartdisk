@@ -144,10 +144,11 @@ final class Service {
             self.backend = nil
             if flushed != 0 || closed != 0 {
                 let code = flushed != 0 ? flushed : closed
-                throw Problem("Final storage flush failed (\(String(cString: strerror(code)))). Keep the backing folder and verify the image before reuse.")
+                let first = storageFailure(counters).map { " \($0)" } ?? ""
+                throw Problem("Final storage flush failed (\(String(cString: strerror(code)))).\(first) Keep the backing folder and verify the image before reuse.")
             }
-            if counters.errors > 0 {
-                throw Problem("Ejected after a storage error. Keep the backing folder, verify the image and check recent writes against a backup.")
+            if let detail = storageFailure(counters) {
+                throw Problem("Ejected after a storage error. \(detail) Keep the backing folder, verify the image and check recent writes against a backup.")
             }
             try check(sd_mark_clean(), "Recording a clean eject")
         }
@@ -188,7 +189,14 @@ final class Service {
             let result: Result<Data, Error> = Result {
                 switch command {
                 case 1: break
-                case 2: try checkpoint()
+                case 2:
+                    try checkpoint()
+                    // A successful flush cannot repair an earlier rejected
+                    // request. The public checkpoint must fail for shell callers
+                    // too. Internal eject can still flush any remaining writes.
+                    if let detail = storageFailure(sdi_counters(backend)) {
+                        throw Problem("\(detail) Stop writing, eject and verify. Check recent writes against a backup.")
+                    }
                 case 3:
                     try detach()
                 default: throw Problem("Unknown volume request.")

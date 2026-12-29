@@ -52,12 +52,19 @@ int sd_accept_command(int listener, char *request) {
     if (!step) {
         if (scenario("latched") || scenario("busy-disk")) fault(EIO, true);
         if (scenario("latched-busy")) fault(EBUSY, true);
-        if (scenario("write-error")) fault(ENOSPC, false);
+        if (scenario("write-error")) {
+            fault(ENOSPC, false);
+            store.counters.first_error = ENOSPC;
+            store.counters.first_operation = 2;
+            store.counters.first_stage = 4;
+            store.counters.first_offset = 9893314560ULL;
+            store.counters.first_length = 1048576;
+        }
     }
     const char *script = getenv("SMARTDISK_TEST_STEPS");
     char action = script[step];
-    require(action == 's' || action == 'e' || action == 'x' || action == '!');
-    *request = action == 's' ? 1 : 3;
+    require(action == 's' || action == 'e' || action == 'x' || action == '!' || action == 'c');
+    *request = action == 's' ? 1 : action == 'c' ? 2 : 3;
     if (action == 'x') {
         require(attached && transport.mounted);
         attached = false;
@@ -185,4 +192,5 @@ int sdi_create(const char *s, SDImageConfig c, SDImageStore **out) { _exit(93); 
 int sdi_import_seed(SDImageStore *s, const char *path) { _exit(93); }
 int sdi_export(SDImageStore *s, const char *path) { _exit(93); }
 int sdi_verify(SDImageStore *s) { _exit(93); }
+int sdi_sharing(SDImageStore *s, SDISharing *result) { _exit(93); }
 int sdi_compact(SDImageStore *s) { _exit(93); }

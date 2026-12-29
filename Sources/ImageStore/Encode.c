@@ -12,7 +12,7 @@ typedef struct {
     SDHash digest;
     size_t length;
     uint32_t policy;
-    bool received, ok;
+    bool received, ok, fallback;
 } Encoder;
 
 int32_t sd_store_block(uint64_t context, uint64_t slot, const uint8_t *data, size_t length) {
@@ -31,6 +31,21 @@ int32_t sd_store_block(uint64_t context, uint64_t slot, const uint8_t *data, siz
     job->received = true;
     job->length = length;
     return 1;
+}
+
+int32_t sd_store_original(uint64_t context, uint64_t slot, const uint8_t *data, size_t length) {
+    SDCallback *target = (SDCallback *)(uintptr_t)context;
+    if (!target || !data) return 0;
+    if (target->encoder) {
+        Encoder *job = (Encoder *)target;
+        if (length != job->buffers->block_bytes || data != job->input) return 0;
+        job->fallback = true;
+    } else {
+        SDImageStore *s = (SDImageStore *)target;
+        if (length != s->config.block_size) return 0;
+        s->counters.encoding_fallbacks++;
+    }
+    return sd_store_block(context, slot, data, length);
 }
 
 static void encode_one(void *jobs, size_t i) {
@@ -68,6 +83,7 @@ int sdi_encode_request(SDImageStore *s, uint64_t off, const uint8_t *src, size_t
                                 .policy = s->config.policy};
         }
         dispatch_apply_f(lanes, DISPATCH_APPLY_AUTO, jobs, encode_one);
+        for (size_t i = 0; i < lanes; i++) s->counters.encoding_fallbacks += jobs[i].fallback;
         for (size_t i = 0; i < lanes; i++) {
             const Encoder *job = &jobs[i];
             const uint8_t *payload = job->length == size ? job->input : job->buffers->packed;

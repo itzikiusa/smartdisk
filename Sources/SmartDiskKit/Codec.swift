@@ -61,7 +61,16 @@ public enum Codec: UInt8, Sendable, CaseIterable, Hashable, Codable {
         guard count > 0, count + SHA256.byteCount < input.count else { return (.raw, input) }
         output.count = count
         output.append(contentsOf: SHA256.hash(data: input))
-        return (self, output)
+        return verifiedEncoding(output, original: input)
+    }
+
+    /// Match the block engines when estimating space. An unusable new
+    /// candidate contributes the entire original block to the estimate.
+    package func verifiedEncoding(_ candidate: Data, original: Data) -> (codec: Codec, bytes: Data) {
+        guard let decoded = try? decode(candidate, size: original.count), decoded == original else {
+            return (.raw, original)
+        }
+        return (self, candidate)
     }
 
     public func decode(_ input: Data, size: Int) throws -> Data {

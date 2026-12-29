@@ -29,6 +29,10 @@ int32_t sd_store_block(uint64_t ctx, uint64_t slot, const uint8_t *src, size_t n
     return 1;
 }
 
+int32_t sd_store_original(uint64_t ctx, uint64_t slot, const uint8_t *src, size_t n) {
+    return sd_store_block(ctx, slot, src, n);
+}
+
 static void operation(int reuse, int mode, size_t size, uint32_t policy, unsigned i) {
     size_t capacity = SLOTS * size;
     size_t offset = (i % (SLOTS - 1)) * size;

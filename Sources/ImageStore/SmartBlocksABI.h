@@ -18,4 +18,7 @@ int32_t sd_image_write_reuse(uint64_t, uint64_t, uint64_t, uint64_t, const uint8
 int32_t sd_policy_available(uint32_t policy);
 int32_t sd_fetch_block(uint64_t, uint64_t, uint8_t *, size_t);
 int32_t sd_store_block(uint64_t, uint64_t, const uint8_t *, size_t);
+// A newly encoded candidate failed verification. Only the original full
+// block can be stored here. Never called for errors reading stored data.
+int32_t sd_store_original(uint64_t, uint64_t, const uint8_t *, size_t);
 #endif

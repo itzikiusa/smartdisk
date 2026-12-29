@@ -6,7 +6,9 @@ use std::{ffi::c_void, mem::MaybeUninit, panic::catch_unwind, slice};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-use tests::{sd_fetch_block, sd_policy_available, sd_store_block};
+use tests::{
+    sd_fetch_block, sd_policy_available, sd_store_block, sd_store_block as sd_store_original,
+};
 
 #[cfg(not(test))]
 unsafe extern "C" {
@@ -14,6 +16,7 @@ unsafe extern "C" {
     safe fn sd_policy_available(policy: u32) -> i32;
     fn sd_fetch_block(context: u64, slot: u64, dst: *mut u8, size: usize) -> i32;
     fn sd_store_block(context: u64, slot: u64, src: *const u8, length: usize) -> i32;
+    fn sd_store_original(context: u64, slot: u64, src: *const u8, length: usize) -> i32;
 }
 
 const DIGEST_BYTES: usize = 32;
@@ -148,7 +151,14 @@ impl Blocks<'_> {
                 if !decode(self.codec, self.scratch, &self.packed[..n], self.check)
                     || self.check[..data.len()] != *data
                 {
-                    return None;
+                    // A new encoding is optional. LZMesh can produce a nonempty
+                    // stream that its own decoder rejects. Never store that
+                    // candidate or drop this write. A partial load has already
+                    // verified every byte of the prior block in load().
+                    // SAFETY: The host synchronously borrows the original slice.
+                    let rc =
+                        unsafe { sd_store_original(self.context, slot, data.as_ptr(), data.len()) };
+                    return (rc == 1).then_some(());
                 }
                 self.packed[n..n + DIGEST_BYTES].copy_from_slice(&block_digest(data)?);
                 payload = &self.packed[..n + DIGEST_BYTES];

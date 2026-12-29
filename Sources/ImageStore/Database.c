@@ -93,7 +93,8 @@ static int describe(sqlite3 *db, SDImageConfig *config, SDHash *header, SDHash *
     sqlite3_stmt *st = NULL;
     int rc = sqlite3_prepare_v2(db, query, -1, &st, NULL);
     if (rc == SQLITE_OK) rc = sqlite3_step(st);
-    int error = rc == SQLITE_DONE || rc == SQLITE_ROW || rc == SQLITE_ERROR ? EILSEQ : sdi_sql_error(rc);
+    int error = rc == SQLITE_DONE || rc == SQLITE_ROW || (rc & 0xff) == SQLITE_ERROR
+        ? EILSEQ : sdi_sql_error(rc);
     if (rc == SQLITE_ROW) {
         bool sane = true;
         for (int i = 0; i < 5; i++) {
@@ -239,6 +240,9 @@ static int open_store(const char *path, const SDImageConfig *create, SDImageStor
     for (size_t i = 0; !error && i < STATEMENT_COUNT; i++) {
         error = sdi_sql_error(sqlite3_prepare_v2(s->db, statements[i], -1, &s->statements[i], NULL));
     }
+    // Keep the exact SQLite cause on this private handle. Public return values
+    // still use the primary code to map failures to errno in sdi_sql_error.
+    if (!error) error = sdi_sql_error(sqlite3_extended_result_codes(s->db, 1));
     if (!error && !create) {
         int disabled = 1;
         if (sqlite3_db_config(s->db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 0, &disabled) != SQLITE_OK || disabled)
@@ -292,8 +296,9 @@ int sdi_save_manifest(SDImageStore *s) {
     if (rc == SQLITE_OK) rc = sqlite3_bind_blob(st, 2, s->committed.bytes, 32, SQLITE_STATIC);
     if (rc == SQLITE_OK) rc = sqlite3_bind_blob(st, 3, s->header.bytes, 32, SQLITE_STATIC);
     if (rc == SQLITE_OK) rc = sqlite3_step(st);
-    if (rc == SQLITE_DONE && sqlite3_changes(s->db) != 1) return finish(st, EILSEQ);
-    return finish(st, sdi_sql_error(rc));
+    if (rc == SQLITE_DONE && sqlite3_changes(s->db) != 1)
+        return finish(st, sdi_failure(s, SDI_INTEGRITY, EILSEQ));
+    return finish(st, sdi_io_result(s, SDI_SQL, rc));
 }
 
 static bool allocated(SDImageStore *s, uint64_t slot) {
@@ -347,12 +352,12 @@ static int32_t fetch_locked(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t
     int rc = sqlite3_bind_int64(st, 1, (sqlite3_int64)slot);
     if (rc == SQLITE_OK) rc = sqlite3_step(st);
     if ((rc == SQLITE_ROW || rc == SQLITE_DONE) && (rc == SQLITE_ROW) != allocated(s, slot)) {
-        s->callback_error = EILSEQ;
+        s->callback_error = sdi_failure(s, SDI_INTEGRITY, EILSEQ);
         return finish(st, -1);
     }
     if (rc == SQLITE_DONE) return finish(st, 0);
     if (rc != SQLITE_ROW) {
-        s->callback_error = sdi_sql_error(rc);
+        s->callback_error = sdi_io_result(s, SDI_SQL, rc);
         return finish(st, -1);
     }
     int n = sqlite3_column_bytes(st, 1);
@@ -363,7 +368,7 @@ static int32_t fetch_locked(SDImageStore *s, uint64_t slot, uint8_t *dst, size_t
     if (n <= 0 || (uint32_t)n > s->config.block_size || !data || !digest ||
         !seal || memcmp(CC_SHA256(data, (CC_LONG)n, actual), digest, sizeof(actual)) != 0 ||
         memcmp(block_hash(s->header, slot, actual).bytes, seal, 32) != 0) {
-        s->callback_error = EILSEQ;
+        s->callback_error = sdi_failure(s, SDI_INTEGRITY, EILSEQ);
         return finish(st, -1);
     }
     memcpy(dst, data, (size_t)n);
@@ -382,25 +387,29 @@ int32_t sd_fetch_block(uint64_t context, uint64_t slot, uint8_t *dst, size_t cap
 static int32_t save_locked(SDImageStore *s, uint64_t slot, const uint8_t *data, size_t length,
                            const SDHash *precomputed) {
     if ((!data && length) || length > s->config.block_size ||
-        slot >= s->config.capacity / s->config.block_size || sqlite3_get_autocommit(s->db)) return 0;
+        slot >= s->config.capacity / s->config.block_size) return 0;
+    if (sqlite3_get_autocommit(s->db)) {
+        s->callback_error = sdi_failure(s, SDI_TRANSACTION, EIO);
+        return 0;
+    }
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
     sqlite3_stmt *old = s->statements[OLD_SEAL];
     int rc = sqlite3_bind_int64(old, 1, (sqlite3_int64)slot);
     if (rc == SQLITE_OK) rc = sqlite3_step(old);
     if ((rc == SQLITE_ROW || rc == SQLITE_DONE) && (rc == SQLITE_ROW) != allocated(s, slot)) {
-        s->callback_error = EILSEQ;
+        s->callback_error = sdi_failure(s, SDI_INTEGRITY, EILSEQ);
         return finish(old, 0);
     }
     if (rc == SQLITE_ROW) {
         const void *seal = blob(old, 0, 32);
         const void *previous = blob(old, 1, 32);
         if (!seal || !previous || memcmp(block_hash(s->header, slot, previous).bytes, seal, 32)) {
-            s->callback_error = EILSEQ;
+            s->callback_error = sdi_failure(s, SDI_INTEGRITY, EILSEQ);
             return finish(old, 0);
         }
         toggle(&s->manifest, seal);
     } else if (rc != SQLITE_DONE) {
-        s->callback_error = sdi_sql_error(rc);
+        s->callback_error = sdi_io_result(s, SDI_SQL, rc);
         return finish(old, 0);
     } else if (!length) {
         return finish(old, 1);
@@ -419,7 +428,7 @@ static int32_t save_locked(SDImageStore *s, uint64_t slot, const uint8_t *data, 
         if (rc == SQLITE_OK) rc = sqlite3_bind_blob(obj, 2, data, (int)length, SQLITE_STATIC);
         if (rc == SQLITE_OK) rc = sqlite3_step(obj);
         finish(obj, 0);
-        if (rc != SQLITE_DONE) { s->callback_error = sdi_sql_error(rc); return 0; }
+        if (rc != SQLITE_DONE) { s->callback_error = sdi_io_result(s, SDI_SQL, rc); return 0; }
     }
     sqlite3_stmt *st = s->statements[length ? PUT : DISCARD];
     rc = sqlite3_bind_int64(st, 1, (sqlite3_int64)slot);
@@ -430,7 +439,7 @@ static int32_t save_locked(SDImageStore *s, uint64_t slot, const uint8_t *data, 
         rc = sqlite3_bind_blob(st, 4, seal.bytes, 32, SQLITE_STATIC);
     if (rc == SQLITE_OK) rc = sqlite3_step(st);
     finish(st, 0);
-    if (rc != SQLITE_DONE) { s->callback_error = sdi_sql_error(rc); return 0; }
+    if (rc != SQLITE_DONE) { s->callback_error = sdi_io_result(s, SDI_SQL, rc); return 0; }
     mark_allocated(s, slot, length != 0);
     return 1;
 }

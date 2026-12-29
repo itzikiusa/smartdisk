@@ -44,7 +44,8 @@ typedef struct {
 typedef struct {
     Block block[slots];
     size_t size, gets, puts;
-    int fetch_error, store_error;
+    int fetch_error, store_error, reject_original;
+    size_t originals;
 } Memory;
 
 static Memory disk;
@@ -133,6 +134,13 @@ int32_t sd_store_block(uint64_t ctx, uint64_t slot, const uint8_t *src, size_t c
     if (count) memcpy(block->data, src, count);
     block->used = count;
     return 1;
+}
+
+int32_t sd_store_original(uint64_t ctx, uint64_t slot, const uint8_t *src, size_t count) {
+    assert(ctx == context && slot < slots && src && count == disk.size);
+    disk.originals++;
+    if (disk.reject_original) return 0;
+    return sd_store_block(ctx, slot, src, count);
 }
 
 static void ok(int32_t rc) {
@@ -249,14 +257,34 @@ static void roundtrip_guard(uint32_t policy) {
         probe.active = 0;
         compare(policy, 0, size);
     }
-    // Now corrupt the verification decode of the newly encoded block.
+    // A damaged stored value must never reach the compression fallback.
+    assert(!disk.originals);
+    // Corrupt the verification decode of a *new* candidate. Accept only
+    // the original bytes, including both edges of a merged partial block.
+    Block saved = disk.block[0];
     for (int partial = 0; partial < 2; partial++) {
         for (enum Fault fault = wrong_byte; fault <= failed_decode; fault++) {
+            size_t originals = disk.originals, offset = partial ? size / 2 : 0;
+            disk.reject_original = 1;
             probe = (Probe){.active = 1, .inject_at = 1u + partial, .fault = fault};
-            rejected(engine_write(context, capacity, size, 0, transfer, partial ? 1 : size, policy));
+            rejected(engine_write(context, capacity, size, offset, transfer, partial ? 1 : size, policy));
             assert(probe.encodes == 1 && probe.decodes == probe.inject_at);
-            assert(disk.puts == before);
+            assert(disk.puts == before && disk.originals == originals + 1);
             probe.active = 0;
+            compare(policy, 0, size);
+
+            disk.reject_original = 0;
+            probe = (Probe){.active = 1, .inject_at = 1u + partial, .fault = fault};
+            ok(engine_write(context, capacity, size, offset, transfer, partial ? 1 : size, policy));
+            assert(probe.encodes == 1 && probe.decodes == probe.inject_at);
+            assert(disk.originals == originals + 2 && disk.puts == before + 1);
+            before++;
+            probe.active = 0;
+            memcpy(model + offset, transfer, partial ? 1 : size);
+            assert(disk.block[0].used == size && !memcmp(disk.block[0].data, model, size));
+            compare(policy, 0, size);
+            disk.block[0] = saved;
+            memset(model, 'a', size);
             compare(policy, 0, size);
         }
     }
@@ -432,7 +460,7 @@ int main(void) {
     // Keep the original four-policy coverage independently enforced.
     assert(policies == 4 || policies == 6);
     assert(randomized == policies * 6u * 2u * 80u);
-    assert(injected == (policies - 1) * 6u * 2u * 16u);
+    assert(injected == (policies - 1) * 6u * 2u * 24u);
     assert(tampered == (policies - 1) * 6u * 2u * 32u);
     printf(ENGINE_NAME " C ABI tests passed (%u policies, 6 block sizes, %u randomized writes, "
            "%u injected decoder errors, %u digest tamper cases).\n", policies, randomized, injected, tampered);

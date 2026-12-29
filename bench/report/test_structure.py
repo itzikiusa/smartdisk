@@ -44,7 +44,7 @@ class InventoryTests(unittest.TestCase):
         self.assertTrue(shared["C"] > 0 and shared["Swift"] > 0)
         for engine in ("blood", "rust"):
             stats = source_stats(engine)
-            self.assertEqual(stats["imports"], 8)
+            self.assertEqual(stats["imports"], 9)
             self.assertEqual(stats["exports"], 4)
             self.assertTrue({"load", "save", "algorithm"} <= set(stats["breakdown"]))
             self.assertGreater(stats["code_lines"], stats["functions"])

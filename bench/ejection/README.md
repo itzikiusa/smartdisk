@@ -23,7 +23,7 @@ shutdown, final checkpoint, close and marker removal. They cover failure before
 eject and failure first discovered inside a checkpoint, including a latched
 `EBUSY` and a retryable `EBUSY`. They check a rejected OS eject, an uncertain
 partial attach, a previous write error, failed close, failed marker removal and
-the graceful shutdown exit status. The signal cases simulate the control
+the graceful shutdown exit status. A previous write error must remain visible with its byte range in both a public checkpoint failure and the final eject failure. The signal cases simulate the control
 loop’s shutdown return value. They send no signals.
 
 This suite tests the controller’s response to failures. The

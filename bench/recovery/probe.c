@@ -37,6 +37,14 @@ static void read_all(SDImageStore *s) {
     CHECK(!memcmp(buffer, reference, CAP));
 }
 
+static void expect_first(SDImageStore *s, int error, int operation, int stage,
+                         uint64_t offset, uint64_t length, int sqlite) {
+    SDImageCounters c = sdi_counters(s);
+    CHECK((c.errors != 0) == (error != 0));
+    CHECK(c.first_error == error && c.first_operation == operation && c.first_stage == stage);
+    CHECK(c.first_offset == offset && c.first_length == length && c.first_sqlite == sqlite);
+}
+
 static sqlite3 *database(const char *path) {
     sqlite3 *db = NULL;
     OK(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, NULL));
@@ -174,6 +182,7 @@ static void test_failed_request(const char *path) {
     read_all(s);
     memset(buffer, '!', BLOCK * 2);
     CHECK(sdi_write(s, 0, buffer, BLOCK * 2) != 0);
+    expect_first(s, EIO, SDI_WRITE, SDI_SQL, 0, BLOCK * 2, SQLITE_CONSTRAINT_TRIGGER);
     // A failed writer may refuse further operations. Reopening must always
     // yield the last durable contents and no leaked shared object.
     (void)sdi_close(s);
@@ -198,6 +207,7 @@ static void test_failed_batch(const char *path) {
     CHECK(sdi_write(s, 0, buffer, BLOCK * 2) != 0);
     CHECK(sdi_sync(s) != 0);
     CHECK(sdi_write(s, 3 * BLOCK, buffer, BLOCK) != 0);
+    expect_first(s, EIO, SDI_WRITE, SDI_SQL, 0, BLOCK * 2, SQLITE_CONSTRAINT_TRIGGER);
     CHECK(sdi_close(s) != 0);
     sql(path, "DROP TRIGGER undo_batch;");
     OK(sdi_open(path, &s));
@@ -210,7 +220,7 @@ static void test_failed_batch(const char *path) {
 // each public operation the first one after that loss. Checking sync first in
 // every case would hide a read of stale data or a write that silently restarted.
 static void test_lost_transaction(const char *path) {
-    for (unsigned first = 0; first < 3; first++) {
+    for (int first = SDI_READ; first <= SDI_CHECKPOINT; first++) {
         SDImageStore *s = NULL;
         OK(sdi_open(path, &s));
         read_all(s);
@@ -219,12 +229,15 @@ static void test_lost_transaction(const char *path) {
         CHECK(!sqlite3_get_autocommit(s->db));
         OK(sqlite3_exec(s->db, "ROLLBACK", NULL, NULL, NULL));
         CHECK(sqlite3_get_autocommit(s->db));
-        if (first == 0) CHECK(sdi_write(s, BLOCK, buffer, BLOCK) != 0);
-        if (first == 1) CHECK(sdi_read(s, 0, buffer, BLOCK) != 0);
-        if (first == 2) CHECK(sdi_sync(s) != 0);
+        if (first == SDI_WRITE) CHECK(sdi_write(s, BLOCK, buffer, BLOCK) != 0);
+        if (first == SDI_READ) CHECK(sdi_read(s, 0, buffer, BLOCK) != 0);
+        if (first == SDI_SYNC) CHECK(sdi_sync(s) != 0);
+        if (first == SDI_CHECKPOINT) CHECK(sdi_checkpoint(s) != 0);
         CHECK(sdi_write(s, BLOCK, buffer, BLOCK) != 0);
         CHECK(sdi_read(s, 0, buffer, BLOCK) != 0);
         CHECK(sdi_sync(s) != 0);
+        expect_first(s, EIO, first, SDI_TRANSACTION, first == SDI_WRITE ? BLOCK : 0,
+                     first == SDI_READ || first == SDI_WRITE ? BLOCK : 0, 0);
         CHECK(sdi_close(s) != 0);
 
         OK(sdi_open(path, &s));
@@ -318,6 +331,7 @@ static void test_missing_mapping(unsigned shared) {
         CHECK(sdi_read(s, 0, buffer, BLOCK) != 0);
         CHECK(sdi_write(s, 0, "p", 1) != 0);
         CHECK(sdi_write(s, 0, reference, BLOCK) != 0);
+        expect_first(s, EILSEQ, SDI_READ, SDI_INTEGRITY, 0, BLOCK, 0);
         CHECK(sdi_verify(s) != 0);
         (void)sdi_close(s);
         CHECK(sdi_open(path, &s) != 0);
@@ -363,7 +377,32 @@ static void test_reserve(const char *path) {
     OK(sdi_write(s, 5, reference + 5, 1));
     OK(sdi_sync(s));
     read_all(s);
+    expect_first(s, ENOSPC, SDI_WRITE, SDI_HOST, 5, 1, 0);
     OK(sdi_verify(s));
+    OK(sdi_close(s));
+}
+
+static void test_diagnostics(void) {
+    const char *path = "diagnostics.sqlite";
+    test_name = path;
+    SDImageStore *s = NULL;
+    SDImageConfig cfg = {1ULL << 36, BLOCK, 1, 1, 2};
+    OK(sdi_create(path, cfg, &s));
+    CHECK(sdi_read(s, cfg.capacity, buffer, 1) == EINVAL);
+    expect_first(s, 0, 0, 0, 0, 0, 0);
+    // A prior, unrelated SQLite error must not be attributed to the engine.
+    CHECK(sqlite3_exec(s->db, "SELECT missing FROM image", NULL, NULL, NULL) == SQLITE_ERROR);
+    s->buffers.block_bytes = 0;  // Force the engine wrapper to reject the request.
+    CHECK(sdi_read(s, cfg.capacity - 27, buffer, 23) == EIO);
+    s->buffers.block_bytes = BLOCK;
+    s->reserve = UINT64_MAX;
+    CHECK(sdi_write(s, 5, "x", 1) == ENOSPC);
+    SDImageCounters c = sdi_counters(s);
+    CHECK(c.errors == 2 && c.last_error == ENOSPC && !c.fatal_error);
+    expect_first(s, EIO, SDI_READ, SDI_ENGINE, cfg.capacity - 27, 23, 0);
+    OK(sdi_close(s));
+    OK(sdi_open(path, &s));
+    expect_first(s, 0, 0, 0, 0, 0, 0);
     OK(sdi_close(s));
 }
 
@@ -402,6 +441,7 @@ static void test_parallel_rollback(unsigned kib, unsigned policy) {
         before[changed] = (uint8_t)(129 + fail_at);
         OK(sdi_write(s, changed, before + changed, 1));
         CHECK(sdi_write(s, 13, replacement + 13, bytes - 29) != 0);
+        expect_first(s, EIO, SDI_WRITE, SDI_SQL, 13, bytes - 29, SQLITE_CONSTRAINT_TRIGGER);
         OK(sdi_exec(s->db, "DROP TRIGGER fail_lane"));
         OK(sdi_sync(s));
         OK(sdi_read(s, 0, observed, bytes));
@@ -492,6 +532,10 @@ static void capped_writer(void) {
     OK(setrlimit(RLIMIT_FSIZE, &previous));
     CHECK(error == EIO || error == ENOSPC || error == EFBIG);
     CHECK(sdi_counters(s).fatal_error == error && sdi_counters(s).last_error == error);
+    SDImageCounters c = sdi_counters(s);
+    CHECK(c.first_stage == SDI_SQL || c.first_stage == SDI_TRANSACTION);
+    CHECK(c.first_sqlite && sdi_sql_error(c.first_sqlite) == error);
+    expect_first(s, error, SDI_SYNC, c.first_stage, 0, 0, c.first_sqlite);
     // Restoring space cannot make this previously failed transaction durable.
     CHECK(sdi_sync(s) != 0);
     CHECK(sdi_write(s, 0, reference, BLOCK) != 0);
@@ -623,6 +667,7 @@ int main(int argc, char **argv) {
     test_slot_index();
     test_image_config();
     test_stale_writer();
+    test_diagnostics();
     for (unsigned shared = 0; shared <= 1; shared++) test_missing_mapping(shared);
     for (unsigned policy = 1; policy <= 5; policy++) if (sd_policy_available(policy))
         for (unsigned kib = 32; kib <= 128; kib *= 2) test_parallel_rollback(kib, policy);

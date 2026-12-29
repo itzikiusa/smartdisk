@@ -30,6 +30,10 @@ xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
 xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
     -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/sharing.c \
     "$library" -lcompression -lsqlite3 -o "$work/sharing"
+xcrun clang "$flag" -std=c11 -D_DARWIN_C_SOURCE -Wall -Wextra -Werror -O2 \
+    -ISources/ImageStore -ISources/ImageStore/include Sources/ImageStore/*.c bench/recovery/fallback.c \
+    "$library" -lcompression -lsqlite3 -o "$work/fallback"
 cd "$work"
 ./probe "$@"
 ./sharing
+./fallback

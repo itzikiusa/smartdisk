@@ -5,7 +5,9 @@ import Foundation
 import SmartDiskKit
 
 /// Compare the same sampled bytes on this Mac. The codec includes its checksum
-/// and raw fallback. File I/O, block sharing and filesystem costs are excluded.
+/// and raw fallback. Encode time includes checking the new stream against
+/// the input. Decode time models a separate read of the retained bytes.
+/// File I/O, block sharing and filesystem costs are excluded.
 public struct CodecComparison: Sendable {
     public let sampledBytes: Int64
     public let totalBytes: Int64

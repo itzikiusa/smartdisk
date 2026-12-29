@@ -50,6 +50,9 @@ struct VolumeMetrics: Codable {
     // commands issued to a volume still served by an earlier build.
     let heap_bytes_in_use, heap_blocks_in_use, heap_bytes_allocated: UInt64?
     let reads, writes, read_bytes, written_bytes, syncs, commits, errors: UInt64
+    let encoding_fallbacks: UInt64?
+    let first_error, first_operation, first_stage, first_sqlite: Int32?
+    let first_offset, first_length: UInt64?
     // Cumulative uptime, with nesting described by SDImageCounters. Older
     // mounted helpers omit these keys, distinct from a zero-duration sample.
     let read_ns, write_ns, commit_ns, save_ns, fetch_ns: UInt64?
@@ -76,6 +79,13 @@ struct VolumeMetrics: Codable {
         syncs = counters.syncs
         commits = counters.commits
         errors = counters.errors
+        encoding_fallbacks = counters.encoding_fallbacks
+        first_error = counters.first_error
+        first_operation = counters.first_operation
+        first_stage = counters.first_stage
+        first_sqlite = counters.first_sqlite
+        first_offset = counters.first_offset
+        first_length = counters.first_length
         read_ns = counters.read_ns
         write_ns = counters.write_ns
         commit_ns = counters.commit_ns
@@ -86,6 +96,22 @@ struct VolumeMetrics: Codable {
         checkpoint_ns = counters.checkpoint_ns
         write_commit_ns = counters.write_commit_ns
     }
+}
+
+/// Keep the first failed request visible even if a retry or the final flush
+/// succeeds. The address is an offset inside the virtual disk, never a path.
+func storageFailure(_ counters: SDImageCounters) -> String? {
+    let recent = counters.fatal_error != 0 ? counters.fatal_error : counters.last_error
+    let code = counters.first_error != 0 ? counters.first_error : recent
+    guard code != 0 || counters.errors != 0 else { return nil }
+    let operation = [1: "read", 2: "write", 3: "sync", 4: "checkpoint"][Int(counters.first_operation)] ?? "I/O"
+    let stage = [1: "SQLite", 2: "integrity check", 3: "block engine", 4: "host disk", 5: "transaction"][Int(counters.first_stage)]
+    let whereAt = counters.first_length > 0 ? " at byte \(counters.first_offset) for \(counters.first_length) bytes" : ""
+    let source = stage.map { " during \($0)" } ?? ""
+    let sql = counters.first_sqlite != 0 ? ", SQLite code \(counters.first_sqlite)" : ""
+    let advice = code == ENOSPC || recent == ENOSPC ? " Free space on the host disk." : ""
+    let reason = String(cString: strerror(code == 0 ? EIO : code))
+    return "Storage \(operation) failed\(whereAt)\(source) (\(reason)\(sql)).\(advice)"
 }
 
 struct Snapshot: Codable {
@@ -309,11 +335,8 @@ struct Workspace {
             used = (volume.f_blocks - min(volume.f_blocks, volume.f_bfree)) * UInt64(volume.f_bsize)
         }
         let problem = storageError ?? backend.flatMap { store -> String? in
-            let counters = sdi_counters(store)
-            let error = counters.fatal_error != 0 ? counters.fatal_error : counters.last_error
-            guard error != 0 else { return nil }
-            let advice = error == ENOSPC ? "Free space on the host disk. " : ""
-            return "Storage I/O failed (\(String(cString: strerror(error)))). \(advice)Stop writing, eject and verify. Check affected files against a backup."
+            guard let message = storageFailure(sdi_counters(store)) else { return nil }
+            return "\(message) Stop writing, eject and verify. Check affected files against a backup."
         }
         let pending = try !mounted && !cleanupPending && requiresVerification()
         let notice: String?

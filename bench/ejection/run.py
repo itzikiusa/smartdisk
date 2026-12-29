@@ -22,7 +22,7 @@ def require(condition, context):
 def build(folder):
     shutil.copyfile(HERE / "TestPackage.swift", folder / "Package.swift")
     modules = folder / "Sources"
-    for name in ("SmartDiskKit", "Development", "Builds", "Databases", "SmartDiskEngine"):
+    for name in ("SmartDiskKit", "Development", "Builds", "Databases", "GoCaches", "RustCaches", "SmartDiskEngine"):
         dst = modules / name
         dst.mkdir(parents=True)
         for file in (SOURCE / name).glob("Registry.swift" if name == "SmartDiskEngine" else "*.swift"):
@@ -133,7 +133,9 @@ def run(probe, root):
     case("fatal-flush", "e", [failure], "flush " + eject)
     case("fatal-checkpoint", "e", [failure], normal)
     case("busy-disk", "ese", ["!Simulated eject", "damaged", failure], "eject " + eject)
-    case("write-error", "se", ["damaged", "!Ejected after a storage error"], normal)
+    detail = "Storage write failed at byte 9893314560 for 1048576 bytes during host disk"
+    case("write-error", "sce", ["damaged", "!" + detail, "!Ejected after a storage error. " + detail],
+         "flush checkpoint " + normal)
     case("final-error", "e", [failure], normal)
     case("close-error", "e", [failure], normal)
     case("marker-error", "e", ["!Recording a clean eject"], success)

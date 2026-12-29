@@ -66,7 +66,7 @@ def source_stats(name):
     contents = path.read_text()
     source, _, tests = contents.partition('\ntest "')
     if name == "rust":
-        source, count = re.subn(r"(?m)^#\[cfg\(test\)\]\n(?:mod tests;|use tests::[^\n]+;)\n", "", source)
+        source, count = re.subn(r"(?m)^#\[cfg\(test\)\]\n(?:mod tests;|use tests::\{[^;{}]+\};)\n", "", source)
         if count != 2:
             raise ValueError("Check Rust test-only declarations")
         tests = (path.parent / "tests.rs").read_text()
@@ -74,7 +74,7 @@ def source_stats(name):
         raise ValueError("Check the Blood test boundary")
     lines = code_lines(source)
     items, imports = functions(source)
-    if imports != 8 or len(re.findall(r"\bpub\s+(?:unsafe\s+extern\s+\"C\"\s+)?fn ", source)) != 4:
+    if imports != 9 or len(re.findall(r"\bpub\s+(?:unsafe\s+extern\s+\"C\"\s+)?fn ", source)) != 4:
         raise ValueError("Recheck the native interface inventory")
     peak = max(items, key=lambda fn: items[fn]["decisions"])
     longest = max(items, key=lambda fn: items[fn]["lines"])

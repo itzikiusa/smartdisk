@@ -26,6 +26,9 @@ typedef struct SDISharing {
 typedef struct {
     uint64_t reads, writes, read_bytes, written_bytes, syncs, commits, errors;
     int32_t last_error, fatal_error;
+    // New compression candidates rejected before storage. Includes attempts
+    // subsequently rolled back, excludes ordinary incompressible input.
+    uint64_t encoding_fallbacks;
     // Cumulative monotonic wall time inside the store lock, including failed
     // attempts. Offline verification and export also perform block reads.
     // Read-side storage = fetch_ns - write_fetch_ns.
@@ -34,6 +37,13 @@ typedef struct {
     //                  + checkpoint_ns. Automatic checkpoints are in commit_ns.
     uint64_t read_ns, write_ns, commit_ns, save_ns, fetch_ns;
     uint64_t write_fetch_ns, encode_ns, checkpoint_ns, write_commit_ns;
+    // First counted error on this open handle, retained across retries.
+    // Operation 1 read, 2 write, 3 sync, 4 checkpoint. Stage 1 SQLite
+    // statement or checkpoint, 2 integrity, 3 engine, 4 host, 5 transaction.
+    // first_sqlite is the failing call's return code (extended when available)
+    // or zero if the failure did not come from SQLite.
+    int32_t first_error, first_operation, first_stage, first_sqlite;
+    uint64_t first_offset, first_length;  // Request bytes, zero for barriers
 } SDImageCounters;
 const char *sdi_engine(void);
 const char *sdi_revision(void);

@@ -7,6 +7,7 @@ priv extern service Blocks {
     fn available(policy: u32) -> i32 = "sd_policy_available"
     fn fetch(context: u64, slot: u64, mut destination: [u8]) -> i32 = "sd_fetch_block"
     fn store(context: u64, slot: u64, payload: [u8]) -> i32 = "sd_store_block"
+    fn store_original(context: u64, slot: u64, payload: [u8]) -> i32 = "sd_store_original"
     fn sha256(@ptr source: [u8], length: u32, @ptr mut result: [u8]) -> Option<std.ffi.MutPtr<u8>> = "CC_SHA256"
     fn encode_space(algorithm: u32) -> u64 = "compression_encode_scratch_buffer_size"
     fn decode_space(algorithm: u32) -> u64 = "compression_decode_scratch_buffer_size"
@@ -99,7 +100,12 @@ priv fn save(context: u64, slot: u64, policy: u32, data: [u8], mut packed: [u8],
             // capacity detects clipping, and equal lengths alone are not proof
             // that the codec preserved every byte.
             let decoded = Blocks.decode(mut check, packed[..length], mut workspace, algorithm(policy))
-            if decoded != data.len() || std.bytes.cmp(check[..decoded], data) != .Equal { return false }
+            if decoded != data.len() || std.bytes.cmp(check[..decoded], data) != .Equal {
+                // LZMesh can produce a nonempty stream its own decoder rejects.
+                // Only a new candidate can take this path. A partial update
+                // must have passed load before reaching save.
+                return Blocks.store_original(context, slot, data) == 1
+            }
             let end = length + DIGEST_BYTES
             if !digest(data, mut packed[length..end]) { return false }
             return Blocks.store(context, slot, packed[..end]) == 1
