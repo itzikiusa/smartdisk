@@ -41,6 +41,8 @@ def inventory(root, count, digest=False):
 
     Serializing the first occurrence of each inode also checks hard link topology
     across a remount without relying on a device or inode number staying fixed.
+    The same readback also counts whole files matching an earlier checkout.
+    Keep the hashes in memory. Matching bytes may already share disk space.
     """
     start = time.monotonic()
     device = root.lstat().st_dev
@@ -49,6 +51,7 @@ def inventory(root, count, digest=False):
     logical = 0
     allocation = Allocation()
     manifest = hashlib.sha256()
+    first_tree, matches = {}, []
 
     def field(value):
         manifest.update(len(value).to_bytes(8, "big"))
@@ -84,9 +87,15 @@ def inventory(root, count, digest=False):
             while data := handle.read(1024 ** 2):
                 file_hash.update(data)
             require(handle.tell() == info.st_size, "incomplete output readback")
-        field(b"file" + file_hash.digest())
+        fingerprint = file_hash.digest()
+        field(b"file" + fingerprint)
+        if info.st_size and first_tree.setdefault((info.st_size, fingerprint), number) < number:
+            matches[-1]["files"] += 1
+            matches[-1]["bytes"] += info.st_size
 
     for number in range(1, count + 1):
+        if digest:
+            matches.append(dict(files=0, bytes=0))
         folder = output_root(root, number)
         require(stat.S_ISDIR(folder.lstat().st_mode) and folder.lstat().st_dev == device,
                 "unexpected checkout output root")
@@ -95,6 +104,8 @@ def inventory(root, count, digest=False):
         visit(folder)
     stats = dict(files=len(seen), logical_bytes=logical, **allocation.fields(),
                  seconds=time.monotonic() - start)
+    if digest:
+        stats["earlier_matches"] = matches
     return stats, manifest.digest() if digest else None
 
 
@@ -284,7 +295,8 @@ class Worktrees(Build):
             self.record("readback", **initial)
         with self.attached(True):
             final, actual = inventory(self.root, self.args.trees, True)
-            require(actual == expected and all(initial[k] == final[k] for k in ("files", "logical_bytes")),
+            require(actual == expected and all(initial[k] == final[k]
+                                               for k in ("files", "logical_bytes", "earlier_matches")),
                     "build outputs differ after reopen")
             self.record("reread", verified=True, **final)
             # Check every old executable before allowing Cargo to touch any output.

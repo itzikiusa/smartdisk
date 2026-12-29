@@ -46,6 +46,7 @@ class WorktreeTests(unittest.TestCase):
         os.link(file, hard)
         sizes, start = wt.inventory(self.work, 2, True)
         self.assertEqual((sizes["files"], sizes["logical_bytes"]), (1, 4))
+        self.assertEqual(sizes["earlier_matches"], [dict(files=0, bytes=0)] * 2)
         self.assertEqual(sizes["stat_allocated_bytes"], file.stat().st_blocks * 512)
         states = [start]
         file.write_bytes(b"edit")
@@ -66,6 +67,24 @@ class WorktreeTests(unittest.TestCase):
         (b / "target").symlink_to(a)
         with self.assertRaises(VerificationError):
             wt.inventory(self.work, 2, True)
+
+    def test_match_prior_checkouts_only_once_per_nonempty_regular_inode(self):
+        for i in (1, 2, 3):
+            folder = wt.output_root(self.work, i)
+            target = folder / "target"
+            target.mkdir(parents=True)
+            (folder / "intermediates").mkdir()
+            (target / "file").write_bytes(b"same")
+            (target / "empty").touch()
+            (target / "other").write_bytes(bytes([i]) * 4)
+            os.link(target / "file", target / "alias")
+            (target / "link").symlink_to("file")
+        (wt.output_root(self.work, 1) / "target/second").write_bytes(b"same")
+        (wt.output_root(self.work, 3) / "intermediates/copy").write_bytes(b"same")
+        sizes, _ = wt.inventory(self.work, 3, True)
+        self.assertEqual(sizes["earlier_matches"],
+                         [dict(files=0, bytes=0), dict(files=1, bytes=4), dict(files=2, bytes=8)])
+        self.assertNotIn("earlier_matches", wt.inventory(self.work, 3)[0])
 
     def test_cargo_must_reuse_every_artifact_of_the_expected_checkout(self):
         app = self.work / "ottod"

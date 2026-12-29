@@ -133,6 +133,33 @@ class StorageTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 storage.collect(inputs)
 
+    def test_match_counts_are_cumulative_and_keep_host_totals_unchanged(self):
+        inputs = raw("native", "rust")
+        for run in inputs["groups"][0]["runs"]:
+            for phase in ("readback", "reread"):
+                find(run, phase)["earlier_matches"] = [dict(files=0, bytes=0), dict(files=7, bytes=6 * GIB)]
+        result = storage.collect(inputs)
+        native = result["groups"][0]["sides"]["native"]
+        self.assertEqual(native["host_bytes"], 20 * GIB)
+        self.assertEqual([p["matched_files"] for p in native["points"]], [0, 7])
+        self.assertEqual([p["matched_bytes"] for p in native["points"]], [0, 6 * GIB])
+        self.assertIn("25.0% of logical output", "\n".join(storage.markdown({"trees": result})))
+        find(inputs["groups"][0]["runs"][0], "readback")["earlier_matches"][1]["files"] = 6
+        with self.assertRaisesRegex(ValueError, "changed after reopen"):
+            storage.collect(inputs)
+
+    def test_reject_impossible_match_counts(self):
+        none = dict(files=0, bytes=0)
+        for counts in ([], [none], [dict(files=1, bytes=3), none],
+                       [none, dict(files=16, bytes=16)], [none, dict(files=1, bytes=12 * GIB + 1)],
+                       [none, dict(files=0, bytes=1)], [none, dict(files=3, bytes=2)],
+                       [none, dict(files=True, bytes=1)], [none, dict(none, extra=2)], [none, None]):
+            inputs = raw("native", "rust")
+            for phase in ("readback", "reread"):
+                find(inputs["groups"][0]["runs"][1], phase)["earlier_matches"] = counts
+            with self.subTest(counts=counts), self.assertRaises(ValueError):
+                storage.collect(inputs)
+
     def test_bad_phase_cache_timing_or_storage(self):
         cases = [
             ("cold", "fresh", True), ("warm", "fresh_artifacts", 4), ("warm", "verified", False),

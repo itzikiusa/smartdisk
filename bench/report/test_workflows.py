@@ -128,6 +128,10 @@ class FullCommandTests(unittest.TestCase):
         self.assertTrue(rows["active"]["builtin_verified"])
         self.assertIn("dependency graph", "\n".join(workflows.markdown(dict(commands=records))))
         self.assertEqual(rows["package"]["helper"]["read_bytes"], 9000000)
+        sample, = rows["package"]["helper"]["per_edit"]
+        self.assertEqual((sample["read_bytes"], sample["written_bytes"], sample["read_ns"]), (9000000, 3000, None))
+        self.assertIn("| Package (built-in) | 1 | 10.400 s | 10.000 s | 9.0 MB",
+                      "\n".join(workflows.markdown(dict(commands=records))))
         self.assertIn("9–9 MB", "\n".join(workflows.markdown(dict(commands=records))))
         self.assertEqual(rows["units"]["init_s"], .25)
         self.assertEqual(rows["units"]["first_build_s"], 10.4)

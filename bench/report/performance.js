@@ -70,6 +70,15 @@ function renderBuildSpeed(report) {
       table('workflow-samples', ['Edit', ...group.cases.map(c => c.name)], Array.from({length:group.edits}, (_, i) =>
         [String(i + 1), ...group.cases.map(c => fromSeconds(c[clock + 'edit_times'][i]) +
           (c.mode === 'native' ? '' : ' (' + pct(c[clock + 'changes_pct'][i]) + ')'))]));
+      table('workflow-slowest', ['Placement','Edit','Wait','Same edit on APFS','Reads','Writes','Reading','Helper CPU'],
+        rows.map(c => {
+          const times = c[clock + 'edit_times'];
+          const i = times.indexOf(Math.max(...times));
+          const h = c.helper.per_edit[i];
+          return [c.name, String(i + 1), fromSeconds(times[i]), fromSeconds(group.cases[0].edit_times[i]),
+            amount(h.read_bytes), amount(h.written_bytes), h.read_ns == null ? '—' : duration(h.read_ns / 1e6),
+            duration(h.cpu_ms)];
+        }));
       for (const [i, tr] of Array.from(el('workflow-times').querySelectorAll('tbody tr')).entries()) {
         if (met.includes(group.cases[i])) tr.classList.add('win');
       }
@@ -186,6 +195,13 @@ function renderBuildSpeed(report) {
       'Space includes all checkouts through number ' + (index + 1) +
       '. Timings refer to that checkout alone. Each checkout has separate output folders. ' +
       'Identical blocks can share space on a single volume when sharing is enabled.';
+    const local = group.sides.native.points[index];
+    if (index > 0 && local.matched_bytes != null) {
+      el('tree-note').textContent += ' In the native control, ' + format(local.matched_files, 0) +
+        ' nonempty files matched the size and SHA-256 of a file in an earlier checkout. That covers ' +
+        amount(local.matched_bytes) + ' (' + format(100 * local.matched_bytes / local.logical_bytes) +
+        '% of logical output). Those bytes can already share space.';
+    }
   }
   el('tree-count').addEventListener('change', trees);
   selectRun('tree-run', groups, 'name', () => {

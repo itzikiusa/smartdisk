@@ -162,11 +162,33 @@ def summarize(run):
         rows[phase][0][k] == last[k] for phase in ("readback", "reread") for k in ("logical_bytes", "files")),
         "checkout manifest totals changed")
 
+    counts = None
+    reads = [rows[phase][0] for phase in ("readback", "reread")]
+    if any("earlier_matches" in r for r in reads):
+        counts = reads[0]["earlier_matches"]
+        require(isinstance(counts, list) and len(counts) == n, "incomplete checkout match counts")
+        for part in reads:
+            values = part["earlier_matches"]
+            require(isinstance(values, list) and values == counts, "checkout matches changed after reopen")
+            for i, match in enumerate(values):
+                prev = snapshots[i]
+                point = rows["built"][i]
+                require(isinstance(match, dict) and set(match) == {"files", "bytes"}
+                        and integer(match["files"]) and integer(match["bytes"])
+                        and match["files"] <= point["files"] - prev["files"]
+                        and match["files"] <= match["bytes"] <= point["logical_bytes"] - prev["logical_bytes"]
+                        and bool(match["files"]) == bool(match["bytes"]) and (i or match["files"] == 0),
+                        "invalid checkout match counts")
     points = []
+    matched_files = matched_bytes = 0
     for i, point in enumerate(rows["built"]):
         detail = {k: point[k] for k in ("tree", *fields, "host_bytes")}
         if "apfs_unique_bytes" in point:
             detail.update({k: point[k] for k in apfs_cost.FIELDS})
+        if counts:
+            matched_files += counts[i]["files"]
+            matched_bytes += counts[i]["bytes"]
+            detail.update(matched_files=matched_files, matched_bytes=matched_bytes)
         detail.update(cold_seconds=rows["cold"][i]["seconds"], warm_seconds=rows["warm"][i]["seconds"],
                       reopen_seconds=rows["reopen-reuse"][i]["seconds"])
         points.append(detail)
@@ -268,6 +290,16 @@ def markdown(data):
                 cells.extend([f'{sample["host_bytes"]/GIB:.2f}', f'{sample["native_per_host"]:.2f}×'])
             lines.append("| " + " | ".join(cells) + " |")
         lines.append("")
+        native = sides["native"]
+        final = native["points"][-1]
+        if "matched_bytes" in final:
+            lines += [
+                f'In the native control, {final["matched_files"]:,} nonempty files '
+                f'({final["matched_bytes"]/GIB:.2f} GiB, '
+                f'{100*final["matched_bytes"]/native["logical_bytes"]:.1f}% of logical output) '
+                'matched a whole file from an earlier checkout by size and SHA-256. Each inode counts once. '
+                'These matching bytes can overlap with APFS clones and compressed block savings.', ""
+            ]
         for k in engines:
             helper, verified = sides[k]["helper"], sides[k]["sharing"]
             lines += [

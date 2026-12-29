@@ -180,6 +180,9 @@
         <p>Each total adds every edit and one unchanged build per edit. A single slow build counts in full. First use, remount, restoration and benchmark probes are separate. The timing selector can add an independent check to each package edit.</p>
         <div id="workflow-totals"></div>
         <div id="workflow-samples"></div>
+        <h3>What happened on the slowest edit?</h3>
+        <div id="workflow-slowest"></div>
+        <p>Each row uses the slowest edit for that placement and the same edit on native APFS. Reads include read-ahead and checks through the checkpoint. Helper work can overlap the compiler.</p>
       </details>
       <details>
         <summary>Resource use per edit and native space</summary>

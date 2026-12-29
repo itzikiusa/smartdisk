@@ -152,6 +152,14 @@ def case(mode, trial, schedule, build, archives):
         reads = [row["helper"]["metrics"].get("read_bytes") for row in edits]
         require(all(integer(n) for n in reads), "missing edit read volume")
         resource.update(read_bytes=median(reads), min_read_bytes=min(reads), max_read_bytes=max(reads))
+        # Preserve the pairing. The biggest read and the longest wall time
+        # need not be the same command, especially on a busy machine.
+        resource["per_edit"] = [
+            dict(read_bytes=h["metrics"]["read_bytes"], written_bytes=h["metrics"]["written_bytes"],
+                 read_ns=h["parts_ns"]["read"] if h["parts_ns"] is not None else None,
+                 cpu_ms=h["metrics"]["cpu_ms"])
+            for h in (r["helper"] for r in edits)
+        ]
     def middle(key):
         return median(r[key] for r in edits)
     result = dict(mode=mode, name=NAMES[mode], built=inventory(by_name["built"], mode),
@@ -263,6 +271,19 @@ def markdown(data):
         for c in group["cases"]:
             yield (f'| {c["name"]} | {c["total_s"]:.3f} s | {c["total_pct"]:+.1f}% '
                    f'| {max(c["edit_times"]):.3f} s | {max(c["warm_times"]):.3f} s |')
+        yield ""
+        yield "The slowest edit for each placement, with its matching control and helper counters."
+        yield ""
+        yield "| Placement | Edit | Wait | Same edit on APFS | Helper reads | Helper writes | Reading | Helper CPU |"
+        yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        for c in group["cases"][1:]:
+            values = c["edit_times"]
+            index = values.index(max(values))
+            h = c["helper"]["per_edit"][index]
+            reading = "—" if h["read_ns"] is None else f'{h["read_ns"]/1e9:.3f} s'
+            yield (f'| {c["name"]} | {index+1} | {values[index]:.3f} s '
+                   f'| {group["cases"][0]["edit_times"][index]:.3f} s | {h["read_bytes"]/1e6:.1f} MB '
+                   f'| {h["written_bytes"]/1e6:.1f} MB | {reading} | {h["cpu_ms"]/1000:.3f} s |')
         yield ""
         yield "| Placement | Launcher init | First command | Edit change range | Cargo | Automatic check | Other launcher time | Command CPU | Helper CPU | Helper peak RSS |"
         yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
