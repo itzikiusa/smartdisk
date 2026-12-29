@@ -32,6 +32,48 @@ def checkouts(data):
     return next((g for g in groups if {"blood", "rust", "native"} <= g["sides"].keys()), None)
 
 
+def cache_options(data):
+    """Use the complete paired placement trials. Each engine has its own native control."""
+    pairs = {}
+    for trial in data.get("performance", {}).get("commands", []):
+        cases = {row["mode"]: row for row in trial["cases"]}
+        if "active" not in cases:
+            continue
+        config = trial["config"]
+        cohort = tuple(trial.get(k) for k in ("variant", "edits", "edit_mode", "jobs",
+                                               "incremental", "rustc", "strip", "system", "machine"))
+        profile = (config["codec"], config["block_bytes"], config["shared_blocks"])
+        for mode, title in (("package", "Native binary"), ("active", "Native binary and incremental files")):
+            if mode not in cases:
+                continue
+            controls = pairs.setdefault((cohort, profile, tuple(cases), title, trial["edit_order"]), {})
+            engine = config["engine"]
+            if engine in controls:
+                raise ValueError("ambiguous matched cache measurements")
+            controls[engine] = dict(host=cases[mode]["edited"]["host_bytes"],
+                                    base=cases["native"]["edited"]["host_bytes"])
+    placements = {}
+    for (_, profile, _, title, order), controls in pairs.items():
+        if controls.keys() != {"blood", "rust"}:
+            continue
+        codec, size, sharing = profile
+        label = f'{title} · {order} · {codec.upper()} {size // 1024} KiB'
+        if not sharing:
+            label += " · sharing off"
+        placements[f"placement-{len(placements)}"] = dict(label=label, sides=controls)
+    options = dict(placements=placements)
+    native = data.get("native_apfs")
+    if native:
+        # A separate fixed reference. The selector for a mounted configuration
+        # cannot change this row. Pool sizes, never choose the best repeat.
+        cargo = [case["storage"]["restored"] for case in native["cargo"]]
+        go = native["go"]["storage"]["final"]
+        options["apfs"] = dict(cargo=dict(host=sum(c["packed_bytes"] for c in cargo),
+                                           base=sum(c["native_bytes"] for c in cargo)),
+                               go=dict(host=go["packed_bytes"], base=go["native_bytes"]))
+    return options
+
+
 def plan(data, drive=1000, rust=180, go=40, stage="tested", goal=2, go_basis=None):
     """Inputs and returned allocations are decimal GB. Do boundary checks in bytes."""
     drive, rust, go = map(byte_count, (drive, rust, go))
@@ -40,7 +82,9 @@ def plan(data, drive=1000, rust=180, go=40, stage="tested", goal=2, go_basis=Non
     options.update({f"alternative-{i}": row["cases"] for i, row in enumerate(profile.get("alternatives", []))})
     if go_basis is None:
         go_basis = "tools" if options["tools"] else "fixture"
-    if (not drive or rust + go > drive or stage not in STAGES or goal not in GOALS
+    extras = data.get("cache_options", {})
+    placement = extras.get("placements", {}).get(stage)
+    if (not drive or rust + go > drive or (stage not in STAGES and not placement) or goal not in GOALS
             or go_basis != "fixture" and go_basis not in options):
         raise ValueError("invalid mix, stage or capacity goal")
     native = drive - rust - go
@@ -55,8 +99,18 @@ def plan(data, drive=1000, rust=180, go=40, stage="tested", goal=2, go_basis=Non
     cache = workloads.get("go", {})
     base = otto.get("native", {}).get("stages", {}).get(stage, {})
     trees = (checkouts(data) or {}).get("sides", {})
+    def record(engine, cargo, shared):
+        used = native + cargo + shared
+        if not isfinite(used) or used <= 0:
+            raise ValueError("invalid projected host allocation")
+        summary[engine] = dict(cargo=cargo / GB, go=shared / GB, used=used / GB, saved=(drive - used) / GB,
+                               ratio=drive / used, meets=used <= limit)
+
     for engine in ("blood", "rust"):
-        if stage == "trees":
+        if placement:
+            row = placement["sides"][engine]
+            cargo = project(rust, row["host"], row["base"])
+        elif stage == "trees":
             cargo = project(rust, trees.get(engine, {}).get("host_bytes"), trees.get("native", {}).get("host_bytes"))
         else:
             cargo = project(rust, otto.get(engine, {}).get("stages", {}).get(stage, {}).get("physical_bytes"),
@@ -67,11 +121,10 @@ def plan(data, drive=1000, rust=180, go=40, stage="tested", goal=2, go_basis=Non
         else:
             shared = project(go, cache.get(engine, {}).get("physical_bytes"),
                              cache.get("native", {}).get("allocated_bytes"))
-        used = native + cargo + shared
-        if not isfinite(used) or used <= 0:
-            raise ValueError("invalid projected host allocation")
-        summary[engine] = dict(cargo=cargo / GB, go=shared / GB, used=used / GB, saved=(drive - used) / GB,
-                               ratio=drive / used, meets=used <= limit)
+        record(engine, cargo, shared)
+    if "apfs" in extras:
+        c, g = extras["apfs"]["cargo"], extras["apfs"]["go"]
+        record("apfs", project(rust, c["host"], c["base"]), project(go, g["host"], g["base"]))
     return summary
 
 
@@ -80,6 +133,9 @@ def markdown(data):
     basis = ("Go standard library and tools cache" if data.get("go_tools", {}).get("cases")
              else "shared Go cache fixture")
     scenarios = [(70, "tested"), (150, "tested"), (180, "built"), (180, "edited"), (180, "tested")]
+    placements = data.get("cache_options", {}).get("placements", {})
+    labels = {**STAGES, **{k: row["label"] for k, row in placements.items()}}
+    scenarios.extend((180, key) for key in placements)
     sharing = "Each single-checkout estimate assumes no extra sharing across checkouts."
     if group:
         scenarios.extend((n, "trees") for n in (70, 150, 180))
@@ -98,9 +154,23 @@ def markdown(data):
         result = plan(data, rust=rust, stage=stage)
         for engine in ("blood", "rust"):
             row = result[engine]
-            lines.append(f'| {rust} GB | {STAGES[stage]} | {engine.capitalize()} | {result["native"]:.0f} GB '
+            lines.append(f'| {rust} GB | {labels[stage]} | {engine.capitalize()} | {result["native"]:.0f} GB '
                          f'| {row["used"]:,.2f} GB | {row["saved"]:,.2f} GB | {row["ratio"]:.3f}× |')
     default = plan(data)
+    if placements:
+        sharing += (" Native binary rows include the files kept on the host and the compressed volume "
+                    "after edits and restoration. Each uses its own matched control.")
+    if "apfs" in default:
+        lines += ["", "### One-time APFS compression", "",
+                  "This alternative uses the combined Cargo allocations after restoring the source across all "
+                  "one-time trials, plus the median Go tools cache after readback. It excludes the initial "
+                  "uncompressed copies and temporary space. New writes can use ordinary storage.", "",
+                  "| Rust inputs | Rust after | Go after | Total used | Saved | Drive ratio |",
+                  "| ---: | ---: | ---: | ---: | ---: | ---: |"]
+        for rust in (70, 150, 180):
+            row = plan(data, rust=rust)["apfs"]
+            lines.append(f'| {rust} GB | {row["cargo"]:.2f} GB | {row["go"]:.2f} GB | {row["used"]:.2f} GB '
+                         f'| {row["saved"]:.2f} GB | {row["ratio"]:.3f}× |')
     thresholds = [f'{plan(data, goal=goal)["limit"]:g} GB for {goal}×' for goal in GOALS]
     lines += [
         "",

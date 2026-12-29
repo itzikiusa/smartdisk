@@ -33,6 +33,53 @@ class MixTests(unittest.TestCase):
         data["go_tools"]["alternatives"] = [dict(cases=dict(native=dict(host=80), blood=dict(host=24), rust=dict(host=16)))]
         return data
 
+    @classmethod
+    def with_cache_tools(cls):
+        data = cls.expanded()
+
+        def measured(side, baseline, package, active):
+            cases = [dict(mode=mode, edited=dict(host_bytes=value, cache_bytes=2)) for mode, value in
+                     (("native", baseline), ("package", package), ("active", active))]
+            return dict(cases=cases, edit_order="interleaved", jobs=4, edits=6,
+                        config=dict(engine=side, codec="lzmesh", block_bytes=131072, shared_blocks=True))
+
+        data["performance"]["commands"] = [measured("rust", 100, 50, 40), measured("blood", 200, 110, 60)]
+        data["native_apfs"] = dict(
+            cargo=[dict(storage=dict(restored=dict(native_bytes=n, packed_bytes=p))) for n, p in ((75, 30), (25, 20))],
+            go=dict(storage=dict(final=dict(native_bytes=100, packed_bytes=25))))
+        data["cache_options"] = mix.cache_options(data)
+        return data
+
+    def test_placements_charge_both_locations_and_use_their_own_control(self):
+        data = self.with_cache_tools()
+        self.assertEqual(len(data["cache_options"]["placements"]), 2)
+        package = mix.plan(data, stage="placement-0")
+        active = mix.plan(data, stage="placement-1", go_basis="alternative-0")
+        self.assertEqual(package["rust"]["cargo"], 90)
+        self.assertAlmostEqual(package["blood"]["cargo"], 99)
+        self.assertEqual(active["rust"]["cargo"], 72)
+        self.assertEqual(active["blood"]["cargo"], 54)
+        self.assertEqual(active["apfs"], package["apfs"])
+        self.assertEqual(active["apfs"], dict(cargo=90, go=10, used=880, saved=120, ratio=1000 / 880, meets=False))
+        self.assertIn("| 180 GB | 90.00 GB | 10.00 GB | 880.00 GB | 120.00 GB | 1.136× |", mix.markdown(data))
+        self.assertEqual(mix.plan(data, rust=0, go=0)["apfs"]["saved"], 0)
+        self.assertEqual(mix.plan(data, rust=70)["apfs"]["cargo"], 35)
+        with self.assertRaises(ValueError):
+            mix.plan(data, stage="placement-2")
+
+    def test_do_not_combine_unmatched_placement_trials(self):
+        for key, value in (("edit_order", "consecutive"), ("jobs", 3), ("edits", 2), ("rustc", "other"),
+                           ("codec", "lz4"), ("block_bytes", 65536), ("shared_blocks", False)):
+            data = self.with_cache_tools()
+            one = data["performance"]["commands"][0]
+            (one["config"] if key in one["config"] else one)[key] = value
+            self.assertEqual(mix.cache_options(data)["placements"], {})
+        data = self.with_cache_tools()
+        items = data["performance"]["commands"]
+        items.append(items[-1])
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            mix.cache_options(data)
+
     def test_real_multi_checkout_and_tools(self):
         data = self.expanded()
         result = mix.plan(data, stage="trees")
@@ -129,8 +176,9 @@ class MixTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "Node is optional for cross-checking the browser calculator")
     def test_browser_and_markdown_agree(self):
-        data = self.expanded()
-        cases = [[drive, rust, go, stage, goal, basis] for stage in mix.STAGES for goal in mix.GOALS
+        data = self.with_cache_tools()
+        stages = [*mix.STAGES, *data["cache_options"]["placements"]]
+        cases = [[drive, rust, go, stage, goal, basis] for stage in stages for goal in mix.GOALS
                  for basis in ("tools", "fixture", "alternative-0")
                  for drive, rust, go in ((1000, 70, 40), (1000, 150, 40), (1000, 180, 40), (500, 400, 0),
                                          (1000, 500, 0), (1000, 500.000000001, 0), (1, 0, 0), (0.3, 0.1, 0.2))]
@@ -139,7 +187,7 @@ class MixTests(unittest.TestCase):
 const {data, cases} = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const assert = require('node:assert/strict');
 for (const args of [[0, 0, 0], [100, 90, 11], [NaN], [1, null, 0], [1, 0, -1], [Infinity],
-                    [1, 0, 0, 'unknown'], [1, 0, 0, 'tested', 3], [10, 0, 1e-12]]) {
+                    [1, 0, 0, 'unknown'], [1, 0, 0, 'constructor'], [1, 0, 0, 'tested', 3], [10, 0, 1e-12]]) {
   assert.throws(() => mixPlan(data, ...args), RangeError);
 }
 assert.throws(() => mixPlan({workloads:{}}), /measurement/);

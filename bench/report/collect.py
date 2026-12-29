@@ -8,6 +8,7 @@ from pathlib import Path
 from statistics import median
 import apfs_cost
 import density
+import mix
 import sharing
 import typesweep
 
@@ -672,4 +673,5 @@ def collect(folder):
         require(all(r["macos"] == result["metadata"]["macos"] and r["architecture"] == result["metadata"]["machine"]
                     for r in runs), "live read trials from a different OS or architecture")
         result["live_read"] = live_read.collect(runs, archives)
+    result["cache_options"] = mix.cache_options(result)
     return result

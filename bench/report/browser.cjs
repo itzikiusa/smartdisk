@@ -56,8 +56,14 @@ async function run(browser, file, folder, width, colorScheme) {
       await page.locator('#mix-drive').fill('200');
       assert.match(await page.locator('#mix-error').innerText(), /exceed/);
       await page.locator('#mix-drive').fill('1000');
+      assert.match(await page.locator('#mix-summary').innerText(), /APFS once/);
+      const reference = page.locator('#mix-planner tbody tr').filter({hasText:'APFS once'});
+      const original = await reference.innerText();
+      await select('mix-stage', 'placement-0');
+      assert.equal(await reference.innerText(), original);
       await select('mix-stage', 'trees');
       await select('mix-go-sample', 'tools');
+      assert.equal(await reference.innerText(), original);
       await select('mix-goal', '4');
       assert.match(await page.locator('#mix-summary').innerText(), /780 GB/);
       assert.match(await page.locator('#mix-goal-status').innerText(), /impossible/);
@@ -73,6 +79,7 @@ async function run(browser, file, folder, width, colorScheme) {
         'paired-run','paired-clock','paired-goal','tree-run','tree-count','read-variant','rewrite-run']) await all(id);
       assert.ok(await page.locator('#workflow-totals tbody tr').count() > 1);
       assert.ok(await page.locator('#workflow-samples tbody tr').count() > 0);
+      assert.ok(await page.locator('#workflow-slowest tbody tr').count() > 0);
       assert.equal(await page.locator('#native-edit tbody tr').count(), 6);
       assert.equal(await page.locator('#tree-storage tbody tr').count(), 3);
     } else if (tab === 'engine') {
