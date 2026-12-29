@@ -208,6 +208,17 @@ def markdown(data):
            'The probe covers the linked static archives and excludes internal calls in shared libraries. '
            'It does not characterize the Swift app, SQLite or either language in general.\n')
     rows = []
+    for key, label in (("reuse", "Reuse"), ("request", "Fresh per call")):
+        for engine in ENGINES:
+            counts = a["totals"][key][engine]
+            rows.append([label, engine.capitalize(), *[f'{counts[k]:,}' for k in (
+                "cases", "setup_calls", "first_calls", "first_maps", "warm_ops", "warm_calls", "warm_bytes")]])
+    yield from table(["Buffers", "Engine", "Cases", "Setup calls", "First calls", "First maps",
+                      "Warm operations", "Warm calls", "Warm bytes requested"], rows)
+    yield ("Each case runs in a fresh process. Setup and first use each occur once per case. "
+           "Warm bytes sum all allocation requests over the full run. A process can request and free "
+           "the same memory repeatedly. Use the resident memory tables for RAM usage.\n")
+    rows = []
     setup = data["heap"]["reuse/lzbitmap/64/compressed_read"]
     for side in ENGINES:
         row = setup[side]

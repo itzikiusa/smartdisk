@@ -76,6 +76,7 @@ async function run(browser, file, folder, width, colorScheme) {
       assert.equal(await page.locator('#native-edit tbody tr').count(), 6);
       assert.equal(await page.locator('#tree-storage tbody tr').count(), 3);
     } else if (tab === 'engine') {
+      assert.equal(await page.locator('#heap-totals tbody tr').count(), 4);
       if (width === 1280 && colorScheme === 'light') {
         const counts = await page.evaluate(() => {
           const d = JSON.parse(document.getElementById('data').textContent);

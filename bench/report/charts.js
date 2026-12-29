@@ -277,6 +277,13 @@ function tools() {
   el('allocations').textContent = count(a.calls) + ' heap calls and ' + count(a.maps) +
     ' memory mappings were observed in ' + count(a.operations) +
     ' warmed engine operations with reusable buffers. Both apps use this path. The probe below also measures fresh buffers.';
+  table('heap-totals', ['Buffers','Engine','Cases','Setup calls','First calls','First maps','Warm operations','Warm calls','Warm bytes'],
+    ['reuse', 'request'].flatMap(policy => engines.map(engine => {
+      const c = a.totals[policy][engine];
+      return [policy === 'reuse' ? 'Reused' : 'Fresh per call', names[engine], count(c.cases),
+        count(c.setup_calls), count(c.first_calls), count(c.first_maps),
+        count(c.warm_ops), count(c.warm_calls), count(c.warm_bytes)];
+    })));
   const mounted = Object.keys(data.workloads).filter(k => engines.every(e =>
     data.workloads[k][e].helper.heap_bytes_in_use != null));
   table('helper-heap', ['Workload','Blood live','Rust live','Blood blocks','Rust blocks','Blood peak RSS','Rust peak RSS'],
