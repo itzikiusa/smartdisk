@@ -260,7 +260,28 @@ static void read_image(SDTransport *s, int object, uint32_t status, Input *x, Ou
     } else pad(o, count);
 }
 
-static void write_image(SDTransport *s, int object, uint32_t status, bool commit, Input *x, Output *o) {
+static const SDWriteReply *find_write(const SDWriteCache *cache, uint32_t xid, const uint8_t *digest) {
+    for (size_t i = 0; i < cache->count; ++i) {
+        if (cache->xids[i] == xid &&
+            !memcmp(cache->entries[i].digest, digest, CC_SHA256_DIGEST_LENGTH)) {
+            return &cache->entries[i];
+        }
+    }
+    return NULL;
+}
+
+static void remember_write(SDWriteCache *cache, uint32_t xid, const uint8_t *digest, const uint8_t *reply) {
+    size_t i = cache->next;
+    cache->xids[i] = xid;
+    memcpy(cache->entries[i].digest, digest, CC_SHA256_DIGEST_LENGTH);
+    memcpy(cache->entries[i].reply, reply, SD_WRITE_REPLY);
+    cache->next = (i + 1) % SD_REPLAY_LIMIT;
+    if (cache->count < SD_REPLAY_LIMIT) ++cache->count;
+}
+
+static void write_image(SDTransport *s, uint32_t xid, int object, uint32_t status,
+                        bool commit, Input *x, Output *o) {
+    const uint8_t *args = x->p;
     uint64_t offset = get64(x);
     uint32_t count = get32(x);
     uint32_t stable = commit ? FILE_SYNC : get32(x);
@@ -268,16 +289,31 @@ static void write_image(SDTransport *s, int object, uint32_t status, bool commit
     if (!commit) bytes = get_blob(x, SD_PAYLOAD);
     if (!complete(x)) return;
     struct timespec modified = s->modified, changed = s->changed;
+    const SDWriteReply *previous = NULL;
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
     if (!status && object != DISK) status = N_ISDIR;
     if (!commit) {
         if (!status && (stable > FILE_SYNC || count != bytes.len)) status = N_INVAL;
         if (!status && (offset > s->size || count > s->size - offset)) status = N_FBIG;
         if (!status && count) {
-            status = nfs_error(s->write(s->context, offset, bytes.data, count));
-            if (!status) s->modified = s->changed = now();
+            // The only valid object here is this transport's disk.raw. Include
+            // offset, count, stability, data length and bytes, excluding XDR pad.
+            CC_SHA256(args, (CC_LONG)(bytes.data + count - args), digest);
+            previous = find_write(&s->writes, xid, digest);
+            if (!previous) {
+                status = nfs_error(s->write(s->context, offset, bytes.data, count));
+                if (!status) s->modified = s->changed = now();
+            }
         }
     }
+    // Recheck stable requests even on a hit. A failed barrier must surface,
+    // and the saved entry still prevents an older write from running again.
     if (!status && stable != UNSTABLE) status = nfs_error(s->sync(s->context));
+    if (!status && previous) {
+        put(o, previous->reply, sizeof previous->reply);
+        return;
+    }
+    size_t start = o->used;
     put32(o, status);
     wcc(o, s, object, modified, changed);
     if (!status) {
@@ -286,12 +322,16 @@ static void write_image(SDTransport *s, int object, uint32_t status, bool commit
             put32(o, stable == UNSTABLE ? UNSTABLE : FILE_SYNC);
         }
         put(o, s->verifier, 8);
+        // Save successful results before the TCP send, which can itself fail.
+        if (!commit && count && !o->invalid && o->used - start == SD_WRITE_REPLY) {
+            remember_write(&s->writes, xid, digest, o->p + start);
+        }
     }
 }
 
 enum { RPC_SUCCESS, RPC_PROGRAM, RPC_VERSION, RPC_PROCEDURE, RPC_ARGUMENTS, RPC_SYSTEM };
 
-static int nfs_call(SDTransport *s, uint32_t method, Input *x, Output *o, bool *verified) {
+static int nfs_call(SDTransport *s, uint32_t xid, uint32_t method, Input *x, Output *o, bool *verified) {
     if (!method) return RPC_SUCCESS;
     Blob fh = get_blob(x, 64);
     int object = 0;
@@ -330,7 +370,7 @@ static int nfs_call(SDTransport *s, uint32_t method, Input *x, Output *o, bool *
             break;
         }
         case READ: read_image(s, object, status, x, o); break;
-        case WRITE: case COMMIT: write_image(s, object, status, method == COMMIT, x, o); break;
+        case WRITE: case COMMIT: write_image(s, xid, object, status, method == COMMIT, x, o); break;
         case READDIR: case READDIRPLUS: directory(s, object, status, method == READDIRPLUS, x, o); break;
         case FSSTAT:
             put32(o, status);
@@ -448,7 +488,7 @@ size_t sd_rpc(SDTransport *s, const uint8_t *in, size_t length, uint8_t *out, bo
     if (program != NFS && program != MOUNT) error = RPC_PROGRAM;
     else if (program == MOUNT && api == 1 && method == 3) error = mount_call(s, method, &x, &o);
     else if (api != V3) error = RPC_VERSION;
-    else if (program == NFS) error = nfs_call(s, method, &x, &o, verified);
+    else if (program == NFS) error = nfs_call(s, xid, method, &x, &o, verified);
     else error = mount_call(s, method, &x, &o);
     if (!error && !complete(&x)) error = RPC_ARGUMENTS;
     if (o.invalid) error = RPC_SYSTEM;

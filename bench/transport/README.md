@@ -10,7 +10,7 @@ bench/transport/image.sh
 SD_TRANSPORT_BENCH=1 bench/transport/run.sh
 ```
 
-- **Protocol** passes in-memory [NFS v3](https://datatracker.ietf.org/doc/html/rfc1813) requests to the dispatcher. It checks permissions, mount reuse, request sizes, large offsets, read boundaries, errors and write barriers.
+- **Protocol** passes in-memory [NFS v3](https://datatracker.ietf.org/doc/html/rfc1813) requests to the dispatcher. It checks permissions, mount reuse, request sizes, large offsets, read boundaries, errors, write barriers and delayed WRITE retries after overlapping writes.
 - **Lifecycle** injects mount-helper, mount-table and polling outcomes at the OS call boundary without mounting. It checks owner retention during uncertainty, conflicting export identities, non-forced busy unmount, listener admission and worker recovery.
 - **Mount** creates a private, disposable backing file. It tests file locking, unaligned operations, a flush that reaches the backing file, EOF, detaching and reading after a new transport starts.
 - **Image** creates a fresh, sparse 2 GiB APFS image and exposes it as the single `disk.raw` file. It attaches with Disk Utility, writes just over 4 MiB of random bytes, ejects, restarts the service and verifies every byte on a second attachment. It prints the callback counters around `fsync` and macOS `F_FULLFSYNC` when available. Clean remount verifies normal persistence. It does not simulate a sudden power failure.
@@ -22,6 +22,11 @@ The helper uses a one-use random export path plus fresh opaque file handles. Dar
 
 The lifecycle is start, mount once, attach the image, eject the image, unmount the transport, stop. A failed unmount keeps the server running so callers can retry. Unstable writes require a subsequent COMMIT. Stable writes and COMMIT wait for the backend synchronization callback. The application must handle low physical space because the virtual image advertises its logical size.
 
+## Delayed WRITE retries
+
+Each running transport keeps the last 1,024 successful nonempty WRITE replies in memory, in insertion order. It records the result before sending the reply, so a lost reply can be replayed on another connection to the same live transport. A match requires the same transaction ID and SHA-256 digest of the validated offset, count, stability, data length and bytes. The server checks access and the file handle on every request. A matching retry leaves newer bytes untouched. Stable retries repeat the synchronization callback and report any new error. Unstable retries remain unstable. Every COMMIT calls the backend again.
+
+The protocol test models a new connection by resetting its verification flag. It also checks the precise eviction boundary. Once a result is evicted, the same request can execute again. Restarting the transport discards all replies. This cache cannot guarantee exactly-once writes, successful reconnection or crash recovery.
 
 ## Limits after abrupt termination
 
