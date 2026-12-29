@@ -18,7 +18,7 @@ import time
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(HERE / "data"), str(HERE / "builds")]
-from test_mounted import Tool, check_online, check_offline, remove_verified_scratch
+from test_mounted import Tool, check_online, check_offline, remove_verified_scratch, sharing
 from fixtures import environment
 from workloads import require
 
@@ -86,6 +86,12 @@ class Build:
         self.tool = Tool(args.tool, self.work) if args.tool else None
         self.config = None
         self.env = environment(scratch, args.jobs)
+        # Some installed rust-objcopy binaries resolve libLLVM relative to
+        # rustlib/<arch>/bin instead of the actual toolchain lib directory.
+        # Limit the fallback to this benchmark process tree.
+        tool_lib = args.cargo.parent.parent / "lib"
+        if (tool_lib / "libLLVM.dylib").is_file():
+            self.env["DYLD_FALLBACK_LIBRARY_PATH"] = str(tool_lib)
         self.env.update(CARGO_INCREMENTAL=str(int(args.incremental)), RUST_TEST_THREADS="2",
                         CMAKE_BUILD_PARALLEL_LEVEL=str(args.jobs), CARGO_TARGET_DIR=str(self.root / "target"),
                         CARGO_BUILD_BUILD_DIR=str(self.root / "intermediates"),
@@ -127,6 +133,8 @@ class Build:
         else:
             check_offline(self.store)
         row = dict(physical_bytes=status["physical_bytes"], helper_seconds=seconds)
+        if action == "verify" and "sharing" in status:
+            row["sharing"] = sharing(status)
         if online:
             row.update(metrics=status["metrics"], used_bytes=status["used_bytes"])
         return row
@@ -172,6 +180,25 @@ class Build:
         self.record(name, seconds=seconds, user_seconds=done.ru_utime - usage.ru_utime,
                     system_seconds=done.ru_stime - usage.ru_stime, verified=True, **extra)
 
+    def workload(self):
+        self.build("cold")
+        self.snapshot("built")
+        for _ in range(3):
+            self.build("unchanged")
+        for i in range(self.args.edits):
+            tag = "edit-%d" % i
+            self.entry.write_text(revision(self.original, tag))
+            self.build("edit", tag)
+            self.build("warm", tag)
+        self.entry.write_text(self.original)
+        self.build("restore")
+        self.snapshot("edited")
+        self.build("core-tests", tests=True)
+
+    def check_reopen(self):
+        require(sp.check_output([self.binary, "prewarm-exec"], cwd=self.src, env=self.env) == b"",
+                "reopened executable failed")
+
     def run(self):
         self.prepare()
         if self.tool:
@@ -181,19 +208,7 @@ class Build:
             self.root.mkdir(parents=True)
         try:
             self.snapshot("before")
-            self.build("cold")
-            self.snapshot("built")
-            for _ in range(3):
-                self.build("unchanged")
-            for i in range(self.args.edits):
-                tag = "edit-%d" % i
-                self.entry.write_text(revision(self.original, tag))
-                self.build("edit", tag)
-                self.build("warm", tag)
-            self.entry.write_text(self.original)
-            self.build("restore")
-            self.snapshot("edited")
-            self.build("core-tests", tests=True)
+            self.workload()
             self.snapshot("tested")
             initial = tree(self.root, True)
             require(initial["files"] > 0, "empty output")
@@ -208,20 +223,22 @@ class Build:
                 final = tree(self.root, True)
                 for key in ("files", "logical_bytes", "sha256"):
                     require(final[key] == initial[key], "output changed after remount")
-                require(sp.check_output([self.binary, "prewarm-exec"], cwd=self.src, env=self.env) == b"",
-                        "reopened executable failed")
+                self.check_reopen()
                 self.record("reread", **final)
                 self.snapshot("reopened")
             finally:
                 self.record("last_eject", **self.volume("eject"))
             self.record("last_verify", **self.volume("verify"))
+        log = self.log.read_bytes()
+        require(b"stripping debug info with" not in log, "rust-objcopy failed during this run")
         return dict(verified=True, revision=self.args.revision, samples=self.samples, jobs=self.args.jobs,
+                    objcopy_checked=True,
                     system=platform.mac_ver()[0], machine=platform.machine(), config=self.config,
                     incremental=self.args.incremental, edits=self.args.edits,
                     rustc=sp.check_output([self.env["RUSTC"], "--version"], text=True).strip())
 
 
-def main():
+def main(benchmark=Build):
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("repo", "cargo", "registry", "scratch"):
         parser.add_argument("--" + name, type=Path, required=True)
@@ -230,8 +247,9 @@ def main():
     parser.add_argument("--edits", type=int, choices=range(1, 21), default=5)
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
     parser.add_argument("--incremental", action="store_true")
-    parser.add_argument("--codec", choices=("lzbitmap", "lz4", "lzfse", "raw"))
+    parser.add_argument("--codec", choices=("lzbitmap", "lz4", "lzfse", "lzmesh", "lzraven", "raw"))
     parser.add_argument("--block-kib", type=int, choices=(4, 8, 16, 32, 64, 128))
+    parser.add_argument("--dedup", choices=("on", "off"))
     args = parser.parse_args()
     if not re.fullmatch("[0-9a-f]{40}", args.revision) or sys.platform != "darwin":
         parser.error("requires macOS and a full commit ID")
@@ -246,11 +264,13 @@ def main():
         args.options.extend(["--codec", args.codec])
     if args.block_kib:
         args.options.extend(["--block-kib", str(args.block_kib)])
+    if args.dedup:
+        args.options.extend(["--dedup", args.dedup])
     os.umask(0o077)
     root = Path(tempfile.mkdtemp(prefix="smartdisk-real-", dir=args.scratch))
     st = root.lstat()
     try:
-        result = Build(args, root).run()
+        result = benchmark(args, root).run()
         remove_verified_scratch(root, (st.st_dev, st.st_ino))
         print(json.dumps(result, indent=2, sort_keys=True))
     except BaseException:
