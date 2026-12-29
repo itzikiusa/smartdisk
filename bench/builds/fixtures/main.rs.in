@@ -1,0 +1,6 @@
+fn main() {
+    let items = catalog::rank("docs,131\nbuild,71\nlogs,110\nbuild,101");
+    let summary = items.into_iter().map(|(name, size)| format!("{name}={size}"))
+        .collect::<Vec<_>>().join(",");
+    println!("@TAG@ {summary}");
+}

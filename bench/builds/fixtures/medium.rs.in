@@ -1,0 +1,21 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, Serialize)]
+struct Project { name: String, revision: String }
+
+fn main() {
+    let args = clap::Command::new("report").arg(clap::Arg::new("tag").required(true))
+        .get_matches_from(["report", "@TAG@"]);
+    let tag = args.get_one::<String>("tag").unwrap();
+    let manifest = format!("name = 'catalog'\nrevision = '{tag}'");
+    let project: Project = toml::from_str(&manifest).unwrap();
+    let json = serde_json::to_string(&project).unwrap();
+    let parsed: Project = serde_json::from_str(&json).unwrap();
+    assert!(regex::Regex::new(r"^[AB][0-9]+$").unwrap().is_match(&parsed.revision));
+    let source = format!("fn {}() {{}}", parsed.name);
+    assert_eq!(syn::parse_file(&source).unwrap().items.len(), 1);
+    let items = catalog::rank("docs,131\nbuild,71\nlogs,110\nbuild,101");
+    let summary = items.into_iter().map(|(name, size)| format!("{name}={size}"))
+        .collect::<Vec<_>>().join(",");
+    println!("{} {summary}", parsed.revision);
+}

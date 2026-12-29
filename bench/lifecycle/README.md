@@ -4,7 +4,7 @@ Run this serial suite on macOS 26 or later as your login user. Use Python 3.9 or
 
 ```sh
 python3 -B bench/lifecycle/run.py \
-  --tool "$PWD/.build/release/smartdisk-volume" \
+  --tool "$PWD/.build/SmartDisk-Blood.app/Contents/MacOS/smartdisk-volume" \
   --scratch "$TMPDIR"
 ```
 

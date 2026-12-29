@@ -1,0 +1,34 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+)
+
+func main() {
+	// In-memory HTTP handler exercises the standard library without opening a socket.
+	rec := httptest.NewRecorder()
+	http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var sizes map[string]int
+		if err := json.NewDecoder(r.Body).Decode(&sizes); err != nil {
+			panic(err)
+		}
+		keys := make([]string, 0, len(sizes))
+		for name := range sizes {
+			keys = append(keys, name)
+		}
+		sort.Slice(keys, func(i, j int) bool { return sizes[keys[i]] > sizes[keys[j]] })
+		for i, name := range keys {
+			if i > 0 {
+				fmt.Fprint(w, ",")
+			}
+			fmt.Fprintf(w, "%s=%d", name, sizes[name])
+		}
+	}).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/report",
+		strings.NewReader(`{"logs":110,"docs":131,"build":172}`)))
+	fmt.Println("@TAG@", rec.Body.String())
+}
