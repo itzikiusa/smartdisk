@@ -131,11 +131,14 @@ struct VolumeDetails: View {
             Label("Verification failed. Keep the volume ejected. If the check keeps failing, restore a separate backup or rebuild disposable data in a new volume.",
                   systemImage: "exclamationmark.triangle")
         } else if state.verificationRequired == true {
-            Label("The last session may have been interrupted. Choose Verify to check the stored blocks before mounting.",
+            Label(state.recoveryNotice ?? "The last session may have been interrupted. Preserve the whole folder before choosing Verify.",
                   systemImage: "exclamationmark.triangle")
         } else {
             if library.verification == .passed {
                 Label("Stored blocks verified.", systemImage: "checkmark.circle")
+            }
+            if let notice = state.recoveryNotice {
+                Label(notice, systemImage: "exclamationmark.triangle")
             }
             if SmartDiskExtensions.all.contains(where: { $0.id == state.id }) {
                 if !SmartDiskExtensions.enabled(in: preference).contains(state.id) {

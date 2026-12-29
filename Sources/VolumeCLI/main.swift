@@ -74,13 +74,10 @@ func execute(_ args: [String], helper: String) throws -> Data {
         return try workspace.export(to: destination).json()
     case "run":
         guard args.count >= 4, args[2] == "--" else { throw Problem(usage) }
-        let snapshot = try JSONDecoder().decode(Snapshot.self, from: control(root, 1))
-        if let error = snapshot.storage_error { throw Problem(error) }
-        guard snapshot.mounted, !snapshot.cleanup_pending, snapshot.path == root.path else {
-            throw Problem("Mount this volume before running a command.")
-        }
-        guard chdir(original) == 0 else { throw Problem("Cannot return to the working directory.") }
-        try runCommand(Array(args.dropFirst(3)), workspace: workspace, cwd: original)
+        // Pass argv after the program name, run, storage folder and "--"
+        // verbatim. Decoding arbitrary command arguments as UTF-8 can change
+        // their bytes. Reallocating them can truncate a command on failure.
+        try runCommand(CommandLine.unsafeArgv.advanced(by: 4), workspace: workspace, cwd: original)
     default: throw Problem(usage)
     }
 }

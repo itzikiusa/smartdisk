@@ -11,7 +11,7 @@ enum SmartDiskExtensions {
 
     static func suggestedID(in preference: String) -> String {
         let choices = enabled(in: preference)
-        if choices.contains("builds") { return "builds" }
+        if choices.isEmpty || choices.contains("builds") { return "builds" }
         return all.first { choices.contains($0.id) }?.id ?? all.first?.id ?? ""
     }
 
@@ -30,6 +30,10 @@ enum VolumeLocation {
     }
 
     static let sizes = [8, 32, 128, 256, 512]
+
+    static func suggestedSize(for extensionID: String) -> Int {
+        extensionID == "builds" ? 128 : 32
+    }
 
     static func validName(_ name: String) -> Bool {
         !name.isEmpty && name.utf8.count <= 120 && !name.hasPrefix(".") &&
@@ -98,6 +102,14 @@ final class VolumeLibrary {
             self.status = try await self.client.run(.status, in: URL(fileURLWithPath: path))
             self.verification = nil
         }
+    }
+
+    /// A build can finish or fail while Terminal is in front. Recheck the
+    /// selected live volume on return, preserving any errors awaiting action.
+    func refreshMountedVolume() {
+        guard failure == nil, let status, status.accessible,
+              screen == .volume(status.path) else { return }
+        refresh(status.path)
     }
 
     func open(_ store: URL) {

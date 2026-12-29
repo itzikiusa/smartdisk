@@ -27,7 +27,9 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
                     if [ -e "$2/invalid" ]; then printf 'bad data'; exit 0; fi
                     if [ -e "$2/redirect" ]; then set -- status "/different/store"; fi
                     if [ -e "$2/pending" ]; then extra=',"cleanup_pending":true'; fi
-                    if [ -e "$2/unclean" ]; then extra=',"verification_required":true'; fi
+                    if [ -e "$2/unclean" ]; then
+                        extra=',"verification_required":true,"recovery_notice":"Preserve the whole folder."'
+                    fi
                     if [ -e "$2/storage-error" ]; then extra="$extra"',"storage_error":"Storage I/O failed"'; fi
                     if [ -e "$2/mounted" ]; then mounted=true; fi ;;
             mount)  if [ -e "$2/deny" ]; then echo "Cannot mount" >&2; exit 2; fi
@@ -37,8 +39,11 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
                     else echo "Volume in use" >&2; exit 1; fi ;;
             verify) [ "$#" -eq 2 ] || exit 3
                     if [ -e "$2/damaged" ]; then echo "Corrupt block" >&2; exit 9; fi
-                    if [ -e "$2/unclean" ]; then rm "$2/unclean"; fi
-                    extra=',"verification_required":false' ;;
+                    extra=',"verification_required":false'
+                    if [ -e "$2/unclean" ]; then
+                        rm "$2/unclean"
+                        extra="$extra"',"recovery_notice":"Compare recent files."'
+                    fi ;;
             export) [ "$#" -eq 3 ] || exit 3
                     touch "$2/export-called"
                     if [ -e "$2/damaged" ]; then echo "Corrupt block" >&2; exit 9; fi
@@ -204,8 +209,11 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         _ = try await client.run(.create(extensionID: "builds", gib: 32), in: store)
         let mounted = store.appendingPathComponent("mounted")
         try Data().write(to: mounted)
-        try Data().write(to: store.appendingPathComponent("storage-error"))
         library.open(store)
+        await library.inFlight?.value
+        XCTAssertTrue(library.status?.accessible == true)
+        try Data().write(to: store.appendingPathComponent("storage-error"))
+        library.refreshMountedVolume()
         await library.inFlight?.value
         XCTAssertEqual(library.status?.storageError, "Storage I/O failed")
         XCTAssertEqual(library.status?.mounted, true)
@@ -214,6 +222,9 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         await library.inFlight?.value
         XCTAssertEqual(library.failure, "Volume in use")
         XCTAssertEqual(library.status?.accessible, false)
+        library.refreshMountedVolume()
+        XCTAssertNil(library.inFlight)
+        XCTAssertEqual(library.failure, "Volume in use")
 
         try FileManager.default.removeItem(at: mounted)
         try Data().write(to: store.appendingPathComponent("pending"))
@@ -279,6 +290,7 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         library.open(store)
         await library.inFlight?.value
         XCTAssertEqual(library.status?.verificationRequired, true)
+        XCTAssertEqual(library.status?.recoveryNotice, "Preserve the whole folder.")
         XCTAssertFalse(library.canMount)
         library.toggleMount()
         XCTAssertNil(library.inFlight)
@@ -295,6 +307,7 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
         await library.inFlight?.value
         XCTAssertNil(library.failure)
         XCTAssertEqual(library.verification, .passed)
+        XCTAssertEqual(library.status?.recoveryNotice, "Compare recent files.")
         XCTAssertTrue(library.canMount)
         XCTAssertEqual(library.status?.mounted, false)
         library.toggleMount()
@@ -389,6 +402,10 @@ final class VolumeClientTests: XCTestCase, @unchecked Sendable {
     }
 
     func testInvalidFolderNamesAndExtensionPreferences() {
+        XCTAssertEqual(SmartDiskExtensions.suggestedID(in: ""), "builds")
+        XCTAssertTrue(SmartDiskExtensions.enabled(in: "").isEmpty)
+        XCTAssertEqual(VolumeLocation.suggestedSize(for: "builds"), 128)
+        XCTAssertEqual(VolumeLocation.suggestedSize(for: "development"), 32)
         for name in ["", "..", ".", ".hidden", " name", "name ", "a/b", "a:b", "a\nb", "a\0b"] {
             XCTAssertFalse(VolumeLocation.validName(name))
         }

@@ -9,7 +9,9 @@ struct NewVolumeView: View {
     @State private var extensionID: String
     @State private var editedName: String?
     @State private var folder = VolumeLocation.home
-    @State private var size = 32
+    @State private var selectedSize: Int?
+
+    private var size: Int { selectedSize ?? VolumeLocation.suggestedSize(for: extensionID) }
 
     init(library: VolumeLibrary, preference: Binding<String>) {
         self.library = library
@@ -94,7 +96,7 @@ struct NewVolumeView: View {
                 GridRow(alignment: .firstTextBaseline) {
                     Text("Capacity")
                     VStack(alignment: .leading, spacing: 8) {
-                        Picker("Capacity", selection: $size) {
+                        Picker("Capacity", selection: Binding(get: { size }, set: { selectedSize = $0 })) {
                             ForEach(VolumeLocation.sizes, id: \.self) { value in Text("\(value) GiB").tag(value) }
                         }
                         .labelsHidden().pickerStyle(.segmented)

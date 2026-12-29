@@ -31,9 +31,17 @@ static bool valid_config(SDImageConfig c) {
            c.policy <= 3 && c.shared <= 1 && c.profile >= 1;
 }
 
-static int connect_db(const char *path, int mode, sqlite3 **db) {
-    int rc = sdi_connect_checked(path, db, mode | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW);
+static int connect_db(const char *path, bool inspect_only, sqlite3 **db) {
+    int rc = sdi_connect_checked(path, db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW);
     if (rc != SQLITE_OK) return sdi_sql_error(rc);
+    // An offline status inquiry may be the first connection after a crash.
+    // Don't checkpoint committed frames into the main file or discard WAL
+    // evidence as a side effect of reading the header and closing this handle.
+    if (inspect_only) {
+        int enabled = 0;
+        rc = sqlite3_db_config(*db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, &enabled);
+        if (rc != SQLITE_OK || !enabled) return EIO;
+    }
     sqlite3_busy_timeout(*db, 1500);
     sqlite3_db_config(*db, SQLITE_DBCONFIG_DEFENSIVE, 1, NULL);
     return sdi_exec(*db, "PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;");
@@ -118,7 +126,7 @@ int sdi_describe(const char *path, SDImageConfig *config) {
     // A clean backup may omit empty WAL and shared-memory side files. Darwin
     // SQLite can require write access to recreate those, even for a SELECT.
     // The image itself must already exist. Never open using SQLITE_OPEN_CREATE.
-    int error = connect_db(path, SQLITE_OPEN_READWRITE, &db);
+    int error = connect_db(path, true, &db);
     if (!error) error = describe(db, config, NULL, NULL);
     sqlite3_close(db);
     return error;
@@ -188,7 +196,7 @@ static int open_store(const char *path, const SDImageConfig *create, SDImageStor
         // Keep 2 GiB in reserve on large disks, or 5% on small host volumes.
         s->reserve = (uint64_t)host.f_bsize * host.f_blocks / 20;
         if (s->reserve > (2ULL << 30)) s->reserve = 2ULL << 30;
-        error = connect_db(path, SQLITE_OPEN_READWRITE, &s->db);
+        error = connect_db(path, false, &s->db);
     }
     if (!error && !create) error = describe(s->db, &s->config, &s->header, &s->manifest);
     if (!error && create) {

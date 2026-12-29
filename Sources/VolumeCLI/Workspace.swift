@@ -39,6 +39,9 @@ struct VolumeMetrics: Codable {
     let user_cpu_us: Int64
     let system_cpu_us: Int64
     let peak_rss_bytes: Int64
+    // Gauges over all allocator zones in the helper. Keep them optional for
+    // commands issued to a volume still served by an earlier build.
+    let heap_bytes_in_use, heap_blocks_in_use, heap_bytes_allocated: UInt64?
     let reads, writes, read_bytes, written_bytes, syncs, commits, errors: UInt64
 
     init?(_ backend: OpaquePointer?) {
@@ -50,6 +53,11 @@ struct VolumeMetrics: Codable {
         user_cpu_us = micros(usage.ru_utime)
         system_cpu_us = micros(usage.ru_stime)
         peak_rss_bytes = Int64(usage.ru_maxrss)
+        var heap = malloc_statistics_t()
+        malloc_zone_statistics(nil, &heap)
+        heap_bytes_in_use = UInt64(heap.size_in_use)
+        heap_blocks_in_use = UInt64(heap.blocks_in_use)
+        heap_bytes_allocated = UInt64(heap.size_allocated)
         reads = counters.reads
         writes = counters.writes
         read_bytes = counters.read_bytes
@@ -69,6 +77,7 @@ struct Snapshot: Codable {
     let mounted: Bool
     let cleanup_pending: Bool
     let verification_required: Bool
+    let recovery_notice: String?
     let storage_error: String?
     let mountpoint: String
     let capacity_bytes: UInt64
@@ -90,6 +99,7 @@ struct Workspace {
     let root: URL
     let config: SDImageConfig
     let profile: any StorageExtension
+    private let hadJournalData: Bool
     var image: String { root.appendingPathComponent("image.sdb").path }
     var transport: String { root.appendingPathComponent(".transport").path }
     var mountpoint: String { root.appendingPathComponent("Volume").path }
@@ -126,11 +136,17 @@ struct Workspace {
         try Self.validate(root.path, directory: true)
         let database = root.appendingPathComponent("image.sdb").path
         try Self.validate(database, directory: false)
+        var journalData = false
         for suffix in ["-wal", "-shm", "-journal"] {
             var st = stat()
-            if lstat(database + suffix, &st) == 0 { try Self.validate(database + suffix, directory: false) }
+            if lstat(database + suffix, &st) == 0 {
+                try Self.validate(database + suffix, directory: false)
+                if suffix == "-wal" && st.st_size > 32 { journalData = true }
+            }
             else if errno != ENOENT { throw Problem("Cannot validate the image side files.") }
         }
+        // Inspect this before SQLite can create an empty WAL during open.
+        hadJournalData = journalData
         var config = SDImageConfig()
         try check(sdi_describe(database, &config), "Reading the volume configuration")
         guard let profile = Registry.standard.extensions.first(where: { $0.volumeID == config.profile }) else { throw Problem("Unknown storage profile.") }
@@ -219,7 +235,8 @@ struct Workspace {
         let lock = try checkedDescriptor(sd_owner_lock(), "Opening the volume exclusively")
         defer { close(lock) }
         try requireOffline()
-        if try !requiresVerification() {
+        let interrupted = try requiresVerification()
+        if !interrupted {
             try check(sd_mark_active(), "Recording pending verification")
         }
         var imageStore: OpaquePointer?
@@ -235,11 +252,11 @@ struct Workspace {
         try check(closed, "Closing the image")
         try check(exported, "Exporting the recovery image")
         try check(sd_mark_clean(), "Completing verification")
-        return try snapshot(mounted: false)
+        return try snapshot(mounted: false, interrupted: interrupted)
     }
 
     func snapshot(mounted: Bool, cleanupPending: Bool = false, backend: OpaquePointer? = nil,
-                  storageError: String? = nil) throws -> Snapshot {
+                  storageError: String? = nil, interrupted: Bool = false) throws -> Snapshot {
         var total: Int64 = 0
         for suffix in ["", "-wal", "-shm", "-journal"] {
             var info = stat()
@@ -266,10 +283,20 @@ struct Workspace {
             return "Storage I/O failed (\(String(cString: strerror(error)))). \(advice)Stop writing, eject and verify. Check affected files against a backup."
         }
         let pending = try !mounted && !cleanupPending && requiresVerification()
+        let notice: String?
+        if pending || interrupted {
+            let evidence = hadJournalData
+                ? "The previous session may have been interrupted."
+                : "The interrupted session has no recorded journal data. This can follow a checkpoint or a missing journal."
+            let action = pending ? " Preserve a copy of the entire folder before choosing Verify." : ""
+            notice = evidence + action + " Compare recent files with a backup. Verification only checks the data still present."
+        } else {
+            notice = nil
+        }
         return Snapshot(engine: String(cString: sdi_engine()), engine_build: String(cString: sdi_revision()),
                         metrics: VolumeMetrics(backend), path: root.path, id: profile.id,
                         mounted: mounted, cleanup_pending: cleanupPending || problem != nil,
-                        verification_required: pending, storage_error: problem, mountpoint: mountpoint,
+                        verification_required: pending, recovery_notice: notice, storage_error: problem, mountpoint: mountpoint,
                         capacity_bytes: config.capacity, physical_bytes: total, used_bytes: used,
                         block_bytes: config.block_size, codec: String(describing: Codec(rawValue: UInt8(config.policy))!),
                         shared_blocks: config.shared != 0, host_available_bytes: host.f_bavail * UInt64(host.f_bsize))

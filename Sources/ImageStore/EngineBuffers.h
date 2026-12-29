@@ -6,7 +6,7 @@
 #include <errno.h>
 #include <stdlib.h>
 
-// One allocation per open image. The caller serializes access. None of the
+// One allocation per active lane. The caller serializes reuse. None of the
 // borrowed slices can alias each other or the request's input/output buffer.
 typedef struct {
     uint8_t *workspace, *packed, *plain, *check;

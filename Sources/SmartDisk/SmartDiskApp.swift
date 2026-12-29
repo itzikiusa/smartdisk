@@ -16,6 +16,7 @@ struct SmartDiskApp: App {
 struct WorkspaceView: View {
     @State private var library: VolumeLibrary
     @AppStorage("enabledExtensions") private var preference = ""
+    @Environment(\.scenePhase) private var phase
 
     init(library: VolumeLibrary = VolumeLibrary()) {
         _library = State(initialValue: library)
@@ -100,6 +101,9 @@ struct WorkspaceView: View {
         }
         .onAppear {
             if case let .volume(path) = library.screen { library.refresh(path) }
+        }
+        .onChange(of: phase) { _, current in
+            if current == .active { library.refreshMountedVolume() }
         }
     }
 

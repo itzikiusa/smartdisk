@@ -16,6 +16,7 @@ struct VolumeStatus: Decodable, Sendable {
     let sharedBlocks: Bool?
     let cleanupPending: Bool?
     let verificationRequired: Bool?
+    let recoveryNotice: String?
     let storageError: String?
 
     var needsEject: Bool { mounted || cleanupPending == true }
@@ -43,6 +44,7 @@ struct VolumeStatus: Decodable, Sendable {
         case sharedBlocks = "shared_blocks"
         case cleanupPending = "cleanup_pending"
         case verificationRequired = "verification_required"
+        case recoveryNotice = "recovery_notice"
         case storageError = "storage_error"
     }
 }

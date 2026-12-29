@@ -33,6 +33,14 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(VerificationError):
                 compare.metric_delta(before, invalid)
 
+    def test_heap_gauges_are_absolute_and_can_decrease(self):
+        before = dict(peak_rss_bytes=60, user_cpu_us=200, system_cpu_us=300, errors=0,
+                      heap_bytes_in_use=8500, heap_bytes_allocated=16000, heap_blocks_in_use=33)
+        after = dict(before, heap_bytes_in_use=4200, heap_bytes_allocated=12000, heap_blocks_in_use=17)
+        result = compare.metric_delta(before, after)
+        for field in ("heap_bytes_in_use", "heap_bytes_allocated", "heap_blocks_in_use"):
+            self.assertEqual(result[field], after[field])
+
 
 if __name__ == "__main__":
     unittest.main()

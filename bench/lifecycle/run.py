@@ -64,6 +64,9 @@ class Lifecycle:
         if mounted:
             check(os.path.ismount(self.mount) and not self.mount.is_symlink(), data)
             check(self.socket.is_socket() and self.marker.is_file(), data)
+            m = data["metrics"]
+            check(m["heap_blocks_in_use"] > 0 and m["heap_bytes_in_use"] > 0 and
+                  m["heap_bytes_allocated"] > 0, "missing heap sample")
         return data
 
     def offline(self):
@@ -142,12 +145,38 @@ sys.exit(37)
             results.append(target)
         check(results[0] == results[2] and results[0] != results[1], results)
         self.passed_check("run preserves cwd, arguments, exit 37, per-checkout Cargo and shared Go cache")
+        arguments = [b"", b"--", b"\xff\x80", b"a\nb", b"'\t $()"]
+        encoded = self.invoke("run", "--", sys.executable, "-IB", "-c",
+                              "import os,sys; print(','.join(os.fsencode(x).hex() for x in sys.argv[1:]))",
+                              *arguments)
+        check(encoded.strip() == ",".join(x.hex() for x in arguments), "command argument bytes changed")
+        self.invoke("run", "--", "", error="Usage:")
+        self.invoke("run", "--", self.work / "does-not-exist", error="Could not run")
+        self.passed_check("empty, non-UTF-8 and literal arguments reach the child unmodified")
+
+    def pinned_command(self):
+        # The child has no file on the volume except the descriptor inherited
+        # from run. Its own working directory is on the native filesystem.
+        probe = "import sys; print('ready', flush=True); sys.stdin.read(1)"
+        child = subprocess.Popen([self.tool, "run", self.root, "--", sys.executable, "-IB", "-c", probe],
+                                 cwd=self.work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            check(select.select([child.stdout], [], [], 60)[0] and child.stdout.readline() == "ready\n",
+                  "the pinned command did not start")
+            self.invoke("eject", error="Disk Utility failed")
+            self.state(mounted=True)
+        finally:
+            child.stdin.close()
+            child.stdout.close()
+            check(child.wait(timeout=60) == 0, "the pinned command failed")
+        self.passed_check("ordinary eject refuses a volume pinned by a child command")
 
     def busy_eject(self):
         self.state("mount", mounted=True)
         self.active_owner()
         self.passed_check("live owner refuses another mount, verify and compact")
         self.build_environment()
+        self.pinned_command()
         with self.sample.open("xb") as pin:
             pin.write(self.payload)
             pin.flush()
@@ -251,6 +280,49 @@ sys.exit(37)
             self.state("verify" if first == "status" else "status", root=copy)
         self.passed_check("status and verify accept a clean checkpoint without SQLite sidecars")
 
+    def interrupted_wal(self, valid):
+        # Commit a harmless page-one change on a disposable offline copy, then
+        # exit without closing SQLite. No mounted owner is stopped.
+        copy = self.copy_offline("interrupted journal")
+        database = copy / "image.sdb"
+        wal = copy / "image.sdb-wal"
+        marker = copy / ".needs-verification"
+        marker.write_bytes(valid)
+        command([sys.executable, "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+db.execute("PRAGMA wal_autocheckpoint=0")
+db.execute("PRAGMA user_version=91283")
+db.commit()
+os._exit(85)
+""", database], self.work, code=85)
+        original = {p: p.read_bytes() for p in (database, wal, marker)}
+        check(len(original[wal]) > 32, "fixture lacks a committed WAL frame")
+        for action in ("status", "mount", "status"):
+            if action == "mount":
+                self.invoke(action, root=copy, error="Verify this volume")
+            else:
+                state = self.state(root=copy, verify=True)
+            check(all(p.exists() and p.read_bytes() == content for p, content in original.items()),
+                  f"{action} altered the offline main file, journal or recovery marker")
+            if action == "status":
+                check("Preserve" in state["recovery_notice"], "missing recovery guidance")
+        checked = self.state("verify", root=copy)
+        check("recent" in checked["recovery_notice"], "missing recency caveat after interrupted verification")
+        with closing(sqlite3.connect(database)) as db:
+            check(db.execute("PRAGMA user_version").fetchone()[0] == 91283, "lost committed journal frame")
+        self.passed_check("status and refused mount preserve main, WAL and marker before recovery")
+
+        copy = self.copy_offline("interrupted without journal")
+        (copy / ".needs-verification").write_bytes(valid)
+        for _ in range(2):
+            state = self.state(root=copy, verify=True)
+            check("no recorded journal data" in state["recovery_notice"], "missing journal caveat")
+        self.state("verify", root=copy)
+        check("recovery_notice" not in self.state(root=copy), "notice persisted on a clean status")
+        self.passed_check("interrupted volume without a journal warns before verification")
+
     def damaged_copy(self):
         copy = self.copy_offline("damaged offline copy", with_wal=True)
         image = copy / "image.sdb"
@@ -281,7 +353,9 @@ sys.exit(37)
         self.guard_owner()
         self.busy_eject()
         self.external_eject()
-        self.marker_recovery(self.graceful_shutdown())
+        marker = self.graceful_shutdown()
+        self.marker_recovery(marker)
+        self.interrupted_wal(marker)
         self.damaged_copy()
         self.restore_checkpoint()
 

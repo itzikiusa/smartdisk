@@ -38,10 +38,12 @@ def elapsed_ms(start):
 
 def metric_delta(initial, final):
     require(initial.keys() == final.keys(), "incompatible metrics")
-    result = {k: final[k] - initial[k] for k in initial if k != "peak_rss_bytes"}
+    # In-use heap can legitimately shrink. A count of live allocations is
+    # different from the total number of calls to the allocator.
+    gauges = {"peak_rss_bytes", "heap_bytes_in_use", "heap_blocks_in_use", "heap_bytes_allocated"}
+    result = {k: final[k] if k in gauges else final[k] - initial[k] for k in initial}
     require(all(v >= 0 for v in result.values()), "helper metrics regressed")
     require(result["errors"] == 0, "volume reported I/O errors")
-    result["peak_rss_bytes"] = final["peak_rss_bytes"]
     result["cpu_ms"] = (result["user_cpu_us"] + result["system_cpu_us"]) / 1000
     return result
 
