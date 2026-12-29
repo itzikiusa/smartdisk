@@ -43,12 +43,28 @@ static int detach(const char *path, int flags) {
     return 0;
 }
 
+static unsigned option(const char *options, const char *name) {
+    const char *value = strstr(options, name);
+    assert(value);
+    value += strlen(name);
+    char *end;
+    unsigned long n = strtoul(value, &end, 10);
+    assert(end != value && (*end == ',' || !*end) && n <= UINT_MAX);
+    return (unsigned)n;
+}
+
 static int spawn_helper(pid_t *pid, const char *path, const posix_spawn_file_actions_t *files,
                         const posix_spawnattr_t *attributes, char *const args[], char *const env[]) {
     (void)files;
     (void)attributes;
     (void)env;
     assert(!strcmp(path, "/sbin/mount_nfs") && !strstr(args[2], "soft"));
+    bool shared = strstr(args[2], ",rwsize=") != NULL;
+    unsigned read_size = option(args[2], shared ? ",rwsize=" : ",rsize=");
+    unsigned write_size = option(args[2], shared ? ",rwsize=" : ",wsize=");
+    unsigned ahead = option(args[2], ",readahead=");
+    assert(read_size && read_size <= SD_PAYLOAD && read_size % 4096 == 0);
+    assert(write_size == SD_PAYLOAD && (uint64_t)read_size * ahead <= 1024 * 1024);
     assert(atomic_exchange(&server->accepting_mount, false));
     atomic_store(&server->issued_handle, true);
     *pid = 100;
