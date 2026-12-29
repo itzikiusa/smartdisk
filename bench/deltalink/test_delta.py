@@ -506,7 +506,12 @@ class DeltaTests(unittest.TestCase):
             return 1
 
         self.trial.cargo_probe = probe
-        self.trial.check_reopen()
+        # The mock compiler emits the revision tag as plain bytes. Record what
+        # would be submitted to codesign at each step of a real remount.
+        checked = []
+        with patch.object(self.trial, "check_signature", side_effect=lambda: checked.append(self.public.read_bytes())):
+            self.trial.check_reopen()
+        self.assertEqual(checked, [b"base", b"base", b"edit-3", b"edit-3", b"base"])
         rows = self.trial.samples[1:]
         self.assertEqual([r["phase"] for r in rows],
                          ["reopen-reuse", "reopen-edit", "reopen-warm", "reopen-restore"])
@@ -514,6 +519,16 @@ class DeltaTests(unittest.TestCase):
         self.assertEqual(self.trial.entry.read_text(), self.trial.original)
         self.assertEqual(self.public.read_bytes(), b"base")
         self.assertFalse(list(self.stage.iterdir()))
+
+    def test_reopened_signature_failure_stops_before_running_the_binary_or_cargo(self):
+        self.build(b"base")
+        with patch.object(self.trial, "check_signature", side_effect=subprocess.CalledProcessError(1, ["codesign"])), \
+                patch.object(self.trial, "cargo_probe") as probe, patch.object(wrapper.sp, "check_output") as execute:
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.trial.check_reopen()
+        probe.assert_not_called()
+        execute.assert_not_called()
+        self.assertEqual(self.public.read_bytes(), b"base")
 
     def test_reject_false_patch_counts(self):
         row = self.build(b"first")["delta"]
