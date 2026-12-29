@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -15,10 +16,10 @@ from records import CHUNK, Corpus, InvalidCorpus, elapsed, require, select
 
 # Share the existing macOS mount-table and safe scratch cleanup checks.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data"))
-from test_mounted import Tool, check_offline, check_online, remove_verified_scratch
+from test_mounted import Tool, check_offline, check_online, remove_verified_scratch, sharing
 
 GIB = 1024 ** 3
-CODECS = ("lz4", "lzbitmap", "lzfse", "raw")
+CODECS = ("lz4", "lzbitmap", "lzfse", "lzmesh", "lzraven", "raw")
 BLOCK_KIB = (4, 8, 16, 32, 64, 128)
 
 
@@ -32,8 +33,12 @@ class Volume:
         self.config = None
         self.action = "initialization"
 
-    def call(self, action):
+    def call(self, action, other=None):
         self.action = action
+        if other is not None:
+            require(action == "verify" and not self.mounted, "handoff requires an ejected volume")
+            check_offline(self.store)
+            self.tool = Tool(other, self.store.parent)
         options = []
         if action == "create":
             options = [self.args.profile, str(self.args.capacity)]
@@ -67,6 +72,11 @@ class Volume:
             require(not self.args.block_kib or config["block_bytes"] == self.args.block_kib * 1024,
                     "incorrect block size")
             self.config = config
+        elif other is not None:
+            require({self.config.get("engine"), config.get("engine")} == {"rust", "blood"}
+                    and self.config.get("engine_build") and config.get("engine_build")
+                    and self.config["engine_build"] != config["engine_build"], "expected the other engine")
+            self.config = dict(self.config, engine=config["engine"], engine_build=config["engine_build"])
         require(self.config == config, "settings changed during the run")
         if mounted:
             check_online(self.store)
@@ -79,11 +89,14 @@ class Volume:
         self.mounted = mounted
         self.action = None
         measurement = dict(physical_bytes=data["physical_bytes"], used_bytes=used, seconds=duration)
+        if action == "verify" and "sharing" in data:
+            measurement["sharing"] = sharing(data)
         if data.get("metrics") is not None:
             metrics = data["metrics"]
             keys = ("user_cpu_us", "system_cpu_us", "peak_rss_bytes", "reads", "writes", "read_bytes",
                     "written_bytes", "syncs", "commits", "errors")
             require(all(type(metrics[key]) is int and metrics[key] >= 0 for key in keys), "invalid helper metrics")
+            require(not metrics["errors"], "the volume reported I/O errors")
             measurement["metrics"] = {key: metrics[key] for key in keys}
         return measurement
 
@@ -112,6 +125,11 @@ def check_sets(volume, corpus, active):
 
 def exercise(report, args, root, corpus, volume):
     report["stage"] = "native_reference"
+    def check_space():
+        require(shutil.disk_usage(root).free >= corpus.logical + args.reserve_gib * GIB,
+                "not enough host space to start another copy")
+
+    check_space()
     native_device = root.stat().st_dev
     native = corpus.write(root, native_device, 0)
     readback = corpus.verify(root, native_device, 0)
@@ -127,6 +145,7 @@ def exercise(report, args, root, corpus, volume):
     active = []
     for number in range(1, args.copies + 1):
         report["stage"] = "copy"
+        check_space()
         print(f"Copying set {number}/{args.copies}", file=sys.stderr, flush=True)
         stream = corpus.write(volume.mount, volume.device, number)
         active.append(number)
@@ -140,9 +159,11 @@ def exercise(report, args, root, corpus, volume):
 
     report["stage"] = "first_eject_and_remount"
     report["first_eject"] = comparison(volume.call("eject"), corpus, native_bytes, len(active))
-    report["first_verify"] = volume.call("verify")
+    report["first_verify"] = volume.call("verify", other=args.reopen_with)
+    report["reader"] = volume.config
     report["first_remount"] = volume.call("mount")
     report["remount_readback"] = check_sets(volume, corpus, active)
+    report["after_readback"] = volume.call("checkpoint")
     report["through_remount"] = elapsed(start, corpus.logical * len(active))
 
     if args.churn:
@@ -223,11 +244,13 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tool", type=Path, required=True)
+    parser.add_argument("--reopen-with", type=Path, help="verify, remount and read with the other engine")
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--copies", type=int, default=2)
     parser.add_argument("--profile", choices=("builds", "development", "databases"), default="builds")
     parser.add_argument("--capacity", type=int, required=True, help="logical capacity in GiB")
+    parser.add_argument("--reserve-gib", type=int, default=2, help="host space to leave free before each copy")
     parser.add_argument("--codec", choices=CODECS)
     parser.add_argument("--block-kib", type=int, choices=BLOCK_KIB)
     parser.add_argument("--limit-mib", type=int, help="maximum logical MiB in one source sample")
@@ -236,6 +259,13 @@ def main():
     args.tool = args.tool.resolve()
     if sys.platform != "darwin" or not args.tool.is_file() or not os.access(args.tool, os.X_OK):
         parser.error("requires macOS and a built smartdisk-volume tool")
+    if args.reopen_with is not None:
+        args.reopen_with = args.reopen_with.resolve()
+        if (not args.reopen_with.is_file() or not os.access(args.reopen_with, os.X_OK)
+                or args.tool.samefile(args.reopen_with)):
+            parser.error("reopen-with needs a different executable helper")
+    if args.reserve_gib < 0:
+        parser.error("reserve-gib must be nonnegative")
     if not args.source.is_dir() or not args.scratch.is_dir():
         parser.error("source and scratch must be existing directories")
     if args.copies < (2 if args.churn else 1) or args.capacity not in range(1, 4097):

@@ -140,7 +140,8 @@ class Lifecycle(Fixture):
         (self.source / "zero").touch()
         self.args = SimpleNamespace(tool=Path("unused"), source=self.source, scratch=self.scratch,
                                     copies=3, capacity=1, codec="lz4", block_kib=16, profile="builds",
-                                    limit_mib=1, churn=True)
+                                    limit_mib=1, churn=True, reopen_with=None, reserve_gib=0)
+        self.reader = {}
         self.calls = []
         self.corrupt_after_remount = False
         self.invalid_usage = False
@@ -171,11 +172,14 @@ class Lifecycle(Fixture):
         mounted = action in ("mount", "checkpoint")
         metrics = dict(user_cpu_us=1000, system_cpu_us=200, peak_rss_bytes=1000000, reads=5,
                        writes=2, read_bytes=10000, written_bytes=100, syncs=2, commits=1, errors=0)
-        return dict(path=str(store), mountpoint=str(mount), id="builds", mounted=mounted,
+        report = dict(path=str(store), mountpoint=str(mount), id="builds", mounted=mounted,
                     capacity_bytes=run.GIB, physical_bytes=self.physical, metrics=metrics if mounted else None,
                     used_bytes=str(self.source) if self.invalid_usage else (100000 if mounted else None),
                     codec="lz4", block_bytes=16384, shared_blocks=True, engine="rust", engine_build="test",
                     cleanup_pending=False, verification_required=False)
+        if "verify" in self.calls:
+            report.update(self.reader)
+        return report
 
     def exercise(self):
         with contextlib.redirect_stderr(self.stderr):
@@ -190,7 +194,7 @@ class Lifecycle(Fixture):
         result = self.exercise()
         self.assertTrue(result["verified"], result)
         self.assertEqual(self.calls, ["create", "mount", "checkpoint", "checkpoint", "checkpoint",
-                                     "eject", "verify", "mount", "checkpoint", "checkpoint",
+                                     "eject", "verify", "mount", "checkpoint", "checkpoint", "checkpoint",
                                      "eject", "verify", "compact", "verify", "mount", "eject", "verify"])
         self.assertEqual(result["remount_readback"]["files"], 6)
         self.assertEqual(result["config"]["engine_build"], "test")
@@ -208,6 +212,38 @@ class Lifecycle(Fixture):
         self.assertEqual(churn["reclaimed_bytes"], 8192)
         self.assertEqual(result["final"]["files"], 4)
         self.cleanup.assert_called_once()
+
+    def test_swapped_reader_keeps_the_original_profile_and_checks_every_file(self):
+        self.args.reopen_with = Path("other")
+        self.reader = dict(engine="blood", engine_build="reader")
+        result = self.exercise()
+        self.assertTrue(result["verified"], result)
+        self.assertEqual(result["config"]["engine"], "rust")
+        self.assertEqual(result["reader"]["engine"], "blood")
+        self.assertEqual(result["remount_readback"]["files"], 6)
+        self.assertEqual(result["after_readback"]["metrics"]["errors"], 0)
+
+    def test_rejects_reader_reusing_the_original_engine(self):
+        self.args.reopen_with = Path("other")
+        result = self.exercise()
+        self.assertFalse(result["verified"])
+        self.assertIn("other engine", result["error"])
+        self.assertEqual(self.calls[-1], "verify")
+
+    def test_rejects_profile_changes_across_languages(self):
+        self.args.reopen_with = Path("other")
+        self.reader = dict(engine="blood", engine_build="reader", shared_blocks=False)
+        result = self.exercise()
+        self.assertFalse(result["verified"])
+        self.assertIn("settings changed", result["error"])
+
+    def test_space_guard_stops_before_the_next_copy_and_ejects(self):
+        free = [SimpleNamespace(free=run.GIB), SimpleNamespace(free=run.GIB), SimpleNamespace(free=0)]
+        with patch.object(run.shutil, "disk_usage", side_effect=free):
+            result = self.exercise()
+        self.assertFalse(result["verified"])
+        self.assertIn("host space", result["error"])
+        self.assertEqual(self.calls, ["create", "mount", "checkpoint", "eject"])
 
     def test_no_churn_uses_one_copy_and_preserves_all_files(self):
         self.args.churn = False

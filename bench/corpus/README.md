@@ -14,6 +14,8 @@ python3 -B bench/corpus/run.py \
 
 `--capacity` sets the logical size in GiB. Leave room for every copy plus APFS metadata. Reserve host space for one full native copy and for the store, including temporary writes during compaction. The benchmark removes the native copy before creating the store. Set `--codec` to `lz4`, `lzbitmap`, `lzfse` or `raw`, and `--block-kib` to 4, 8, 16, 32, 64 or 128 to override profile defaults. Use the same sample and options for comparisons across engines.
 
+For a cross-engine readback pass `--reopen-with` pointing to the other variant's helper. After the first eject, the other engine must verify the original store, mount it with exactly the original settings, and recheck every file. Supply `--reserve-gib 25` for large trials. Before starting each set the harness checks for space for one uncompressed set plus that reserve. Metadata growth, compaction and other processes may consume additional space.
+
 ## What happens
 
 1. Enumerate regular files on the source device in bytewise path order. Skip symbolic links, dataless entries, other devices, special files and repeated hard links. A file exceeding the remaining per-set budget is skipped whole. Later small files can still fit. Without `--limit-mib` the entire eligible tree is used.

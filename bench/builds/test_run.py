@@ -107,6 +107,24 @@ class BuildBenchmarkTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()), [self.args.candidate])
         self.assertEqual(list(self.args.candidate.iterdir()), [])
 
+    def test_mounted_comparison_keeps_output_through_offline_verify(self):
+        self.args.placement = "runner"
+        self.args.candidate = self.root / "volume"
+        self.args.candidate.mkdir()
+
+        def compile_fixture(tree, edit_tag=None, barrier=None):
+            cache = Path(tree.env["GOCACHE"])
+            cache.mkdir(exist_ok=True)
+            (cache / tree.root.name).write_bytes(b"cache data")
+            return dict(edit_and_build_ms=20)
+
+        with patch.object(fixtures.Checkout, "build", compile_fixture):
+            record = run.run_side(self.args, "go", {"go": "go"}, "candidate", None,
+                                  self.root.stat().st_dev, retain_outputs=True)
+        self.assertEqual(record["two_checkouts"]["files"], 2)
+        self.assertEqual(list(self.root.iterdir()), [self.args.candidate])
+        self.assertEqual(run.measure_tree(self.args.candidate), record["two_checkouts"])
+
     def test_runner_matches_cwd_specific_cargo_layout(self):
         self.args.placement = "runner"
         outputs = self.root / "volume"

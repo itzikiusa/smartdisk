@@ -21,7 +21,7 @@ sys.path[:0] = [str(HERE / "builds"), str(HERE / "data")]
 import run as builds
 from fixtures import registry_for, toolchain
 import benchmark as data
-from test_mounted import Tool, remove_verified_scratch
+from test_mounted import Tool, remove_verified_scratch, sharing
 from workloads import make_workload, require
 
 ENGINE = ("blood", "rust")
@@ -63,6 +63,9 @@ class Trial:
             self.options.extend(["--codec", args.codec])
         if args.block_kib:
             self.options.extend(["--block-kib", str(args.block_kib)])
+        if args.dedup is not None:
+            self.options.extend(["--dedup", args.dedup])
+        self.shared = (args.dedup == "on" if args.dedup is not None else self.profile == "builds")
         self.tool = None if side == "native" else Tool(getattr(args, side), root)
         self.path = self.host if not self.tool else self.store / "Volume"
         self.stats = {}
@@ -78,6 +81,7 @@ class Trial:
             require(status["metrics"]["errors"] == 0 and not status.get("storage_error"),
                     "helper reported a storage fault")
         if action == "create":
+            require(status["shared_blocks"] is self.shared, "incorrect deduplication setting")
             self.stats.update(engine_build=status["engine_build"], block_bytes=status["block_bytes"],
                               codec=status["codec"], shared_blocks=status["shared_blocks"])
         require(self.stats["engine_build"] == status["engine_build"], "archive changed")
@@ -108,7 +112,9 @@ class Trial:
             self.stats["checkpoints"] = self.points
         finally:
             self.call("eject")
-        self.call("verify")
+        verified = self.call("verify")
+        if "sharing" in verified:
+            self.stats["sharing"] = sharing(verified)
 
 
 def one(args, side, task, tools, registry, plan):
@@ -126,7 +132,8 @@ def one(args, side, task, tools, registry, plan):
                 options.baseline = trial.host
                 options.candidate = trial.path
                 options.usage_command = hook
-                result = builds.run_side(options, task, tools, "candidate", registry, device)
+                result = builds.run_side(options, task, tools, "candidate", registry, device,
+                                         retain_outputs=trial.tool is not None)
             else:
                 result = data.sample(trial.path, plan, hook, device)
                 require(result["verified"], result.get("error", "workload failed"))
@@ -192,6 +199,8 @@ def run(args):
                   versions=versions, workloads={})
     for task in args.workloads:
         compiler = task in ("rust", "go")
+        if compiler:
+            report["retained_outputs"] = True
         tools = toolchain(task, versions) if compiler else {}
         plan = None if compiler else make_workload(task, args.seed, False)
         rows = []
@@ -222,8 +231,9 @@ def main():
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--edits", type=int, default=6)
     parser.add_argument("--seed", type=int, default=1729)
-    parser.add_argument("--codec", choices=("lzbitmap", "lz4", "lzfse", "raw"))
+    parser.add_argument("--codec", choices=("lzbitmap", "lz4", "lzfse", "lzmesh", "lzraven", "raw"))
     parser.add_argument("--block-kib", type=int, choices=(4, 8, 16, 32, 64, 128))
+    parser.add_argument("--dedup", choices=("on", "off"), help="override only identical block sharing")
     parser.add_argument("--workloads", default=",".join(WORKLOADS))
     parser.set_defaults(placement="runner", git_worktrees=True, rust_profile="medium", sync_volume=False)
     args = parser.parse_args()

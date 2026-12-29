@@ -1,5 +1,7 @@
 # Compiler workload
 
+The mounted command test also checks rule selection with two settings and three real volumes. It rejects ambiguity, offline destinations and native exclusions before launch. Ten builds use an explicit folder and ten use a folder override. All releases must still pass executable tag and cache location checks after remount.
+
 Measure actual Rust and Go builds on an existing local baseline and a candidate mount. Use isolated writable directories with enough space for both checkouts. The harness leaves existing projects and system caches intact and never mounts a volume. Python 3.9+, an installed Rust toolchain with Cargo, and Go 1.20+ are sufficient for the small workload. Choose one language with `--language rust` or `--language go`.
 
 ```sh
@@ -16,6 +18,8 @@ Use `--quick` for a one-pair smoke test. Passing the same root twice is useful a
 - The order alternates between baseline first and candidate first by round. A cold build has empty compile outputs. OS file caches may still be warm. Report multiple pairs under comparable system load. These fixtures are small compared with a full production workspace.
 
 ## Choosing placement
+
+Use `python3 -B bench/builds/commands.py --tool "$HELPER" --scratch "$TMPDIR"` for an end-to-end check of runner placement. It launches the actual volume helper with deliberately conflicting environment variables and checks both compilers, edited binaries, independent Rust output folders and a shared Go cache across remounts. The comparison harness below sets the equivalent environment directly to isolate compiler time.
 
 Each round creates fresh output directories on both sides. The two checkouts within one side of a round use the following layouts.
 

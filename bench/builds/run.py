@@ -58,14 +58,19 @@ def backend_bytes(command, root):
     return value
 
 
-def run_side(args, language, tools, side, registry, device):
+def run_side(args, language, tools, side, registry, device, *, retain_outputs=False):
     if getattr(args, side).stat().st_dev != device:
         raise RuntimeError(f"{side} filesystem changed before fixture creation")
     with ExitStack() as stack:
         def scratch(parent, prefix):
             return Path(stack.enter_context(tempfile.TemporaryDirectory(dir=parent, prefix=prefix)))
 
-        root = scratch(getattr(args, side), "smartdisk-build-")
+        # A disposable mounted comparison owns the enclosing volume and
+        # measures block reuse at offline Verify. Keep the files until then.
+        # Standalone runs continue to clean up only their scratch directory.
+        parent = getattr(args, side)
+        root = (Path(tempfile.mkdtemp(dir=parent, prefix="smartdisk-build-")) if retain_outputs
+                else scratch(parent, "smartdisk-build-"))
         # Walk the common measured root exactly once per checkpoint. This avoids
         # double counting a shared Go cache or hard links between Cargo directories.
         outputs = None if args.placement == "workspace" else root
