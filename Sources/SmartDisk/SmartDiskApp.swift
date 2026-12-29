@@ -1,11 +1,118 @@
+import AppKit
 import SwiftUI
 
 @main
 struct SmartDiskApp: App {
     var body: some Scene {
-        Window("SmartDisk", id: "main") {
-            InspectorView()
+        Window(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "SmartDisk", id: "main") {
+            WorkspaceView()
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: 978, height: 610)
+        .windowResizability(.contentMinSize)
+    }
+}
+
+@MainActor
+struct WorkspaceView: View {
+    @State private var library: VolumeLibrary
+    @AppStorage("enabledExtensions") private var preference = ""
+
+    init(library: VolumeLibrary = VolumeLibrary()) {
+        _library = State(initialValue: library)
+    }
+
+    private var selection: Binding<Screen?> {
+        Binding(get: { library.screen }, set: { if let next = $0 { library.show(next) } })
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(selection: selection) {
+                Section("Workspace") {
+                    if #available(macOS 26, *) {
+                        Label("New volume", systemImage: "plus.circle").tag(Screen.newVolume)
+                    }
+                    Label("Storage preview", systemImage: "magnifyingglass").tag(Screen.preview)
+                }
+                if #available(macOS 26, *), !library.locations.isEmpty {
+                    Section("Saved volumes") {
+                        ForEach(library.locations, id: \.self) { path in
+                            Label(URL(fileURLWithPath: path).lastPathComponent, systemImage: "externaldrive")
+                                .lineLimit(1).truncationMode(.middle)
+                                .help(path).tag(Screen.volume(path))
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .safeAreaInset(edge: .bottom) {
+                if #available(macOS 26, *) {
+                    Button(action: chooseStore) {
+                        Label("Open volume…", systemImage: "folder")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
+                    .help("Choose an existing SmartDisk storage folder")
+                    .padding(12)
+                } else {
+                    Text("Mounted volumes require macOS 26 or later.").font(.callout)
+                        .foregroundStyle(.secondary).padding()
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 174, ideal: 202, max: 300)
+            .disabled(library.busy)
+        } detail: {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let error = library.failure {
+                        HStack(alignment: .top) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            Text(error).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            Button("Dismiss", systemImage: "xmark", action: library.dismissError)
+                                .labelStyle(.iconOnly).buttonStyle(.plain).help("Dismiss error")
+                        }
+                        .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    Group {
+                        switch library.screen {
+                        case .preview: InspectorView(preference: $preference)
+                        case .newVolume: NewVolumeView(library: library, preference: $preference)
+                        case let .volume(path):
+                            VolumeDetails(library: library, path: path, preference: $preference).id(path)
+                        }
+                    }
+                    .disabled(library.busy)
+                }
+                .frame(maxWidth: 850, alignment: .leading).padding(24)
+                .frame(maxWidth: .infinity)
+            }
+            .frame(minWidth: 720, minHeight: 480)
+            .safeAreaInset(edge: .bottom) {
+                if let operation = library.operation {
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text(operation)
+                        Spacer()
+                    }
+                    .padding(16).background(.bar)
+                }
+            }
+        }
+        .onAppear {
+            if case let .volume(path) = library.screen { library.refresh(path) }
+        }
+    }
+
+    private func chooseStore() {
+        let panel = NSOpenPanel()
+        panel.title = "Open SmartDisk volume"
+        panel.message = "Choose the storage folder created by SmartDisk."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        if FileManager.default.fileExists(atPath: VolumeLocation.home.path) {
+            panel.directoryURL = VolumeLocation.home
+        }
+        if panel.runModal() == .OK, let url = panel.url { library.open(url) }
     }
 }

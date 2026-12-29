@@ -5,24 +5,22 @@ import SwiftUI
 
 @MainActor
 struct InspectorView: View {
-    @AppStorage("enabledExtensions") private var preference = ""
+    @Binding var preference: String
     @State private var folder: URL?
     @State private var report: Report?
     @State private var failure: String?
     @State private var scan: Task<Report, Error>?
     @State private var count = 0
     @State private var stopping = false
-    private let choices = Array(Registry.standard.extensions.reversed())
+    private let choices = SmartDiskExtensions.all
 
     private var enabled: Set<String> {
-        Set(preference.split(separator: ",").map(String.init)).intersection(choices.map(\.id))
+        SmartDiskExtensions.enabled(in: preference)
     }
 
     private func selection(_ id: String) -> Binding<Bool> {
         Binding(get: { enabled.contains(id) }, set: { value in
-            var updated = enabled
-            if value { updated.insert(id) } else { updated.remove(id) }
-            preference = updated.sorted().joined(separator: ",")
+            preference = SmartDiskExtensions.changing(preference, id: id, to: value)
             resetResults()
         })
     }
@@ -30,7 +28,7 @@ struct InspectorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
-                Image(systemName: "externaldrive.badge.magnifyingglass")
+                Image(systemName: "doc.text.magnifyingglass")
                     .font(.system(size: 30)).foregroundStyle(.tint)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Storage preview").font(.title2.bold())
@@ -69,7 +67,7 @@ struct InspectorView: View {
             } else if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
             } else {
-                Text("Choose the categories you want to include. SmartDisk remembers these choices on this Mac.")
+                Text("Choose extensions for estimates and new volumes. Turning one off leaves existing data in place.")
                     .foregroundStyle(.secondary)
             }
             Divider()
@@ -89,7 +87,7 @@ struct InspectorView: View {
                 }
             }
         }
-        .padding(24).frame(width: 730)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .onDisappear { scan?.cancel() }
     }
 
@@ -134,7 +132,7 @@ struct InspectorView: View {
             } else {
                 Text("No matching data found. Try another folder or enable more extensions.").font(.headline)
             }
-            Text("Estimated file content only. Disk allocation, APFS clones and storage metadata can change actual savings.")
+            Text("Estimates cover file content. A mounted volume uses different blocks and includes filesystem metadata.")
                 .font(.callout).foregroundStyle(.secondary)
             if report.skipped > 0 || report.linked > 0 {
                 Text("Skipped \(report.skipped) entries and \(report.linked) additional hard links.").font(.callout)
