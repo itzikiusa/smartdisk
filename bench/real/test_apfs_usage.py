@@ -1,5 +1,6 @@
 """Check what the APFS probe charges for independent and shared file data."""
 import ctypes
+from itertools import permutations
 import os
 from pathlib import Path
 import stat
@@ -14,6 +15,20 @@ import apfs_usage as probe
 
 
 class DataForkTests(unittest.TestCase):
+    def test_linker_overallocation_is_kept_in_either_order(self):
+        # Each file also owns 4 KiB outside the data fork. A reservation
+        # beyond logical EOF differs across otherwise identical clones.
+        for order in permutations((4096, 8192, 16384)):
+            usage = probe.Allocation()
+            with self.subTest(order=order), patch.object(probe.sys, "platform", "darwin"), \
+                    patch.object(probe, "data_fork", side_effect=[(42, n) for n in order]):
+                for n in order:
+                    info = SimpleNamespace(st_blocks=n // 512 + 8, st_size=3900, st_mode=stat.S_IFREG, st_dev=1)
+                    usage.visit("clone", info)
+                self.assertEqual(usage.fields(), dict(stat_allocated_bytes=40960, apfs_unique_bytes=28672,
+                                                      full_clone_count=2, full_clone_bytes=12288,
+                                                      apfs_clone_tracking=True))
+
     def test_short_incomplete_wrong_inode_or_negative_return_is_rejected(self):
         def fill(_name, _attrs, buf, _length, _opts):
             ctypes.memmove(buf, raw, len(raw))

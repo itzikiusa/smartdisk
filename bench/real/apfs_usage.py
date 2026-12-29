@@ -47,13 +47,19 @@ class Allocation:
         if not clone or not data:
             return
         key = info.st_dev, clone
+        charge = min(data, total)
         if key in self.streams:
-            if self.streams[key] != (info.st_size, data):
+            length, largest = self.streams[key]
+            if length != info.st_size:
                 raise ValueError("inconsistent APFS clone sizes")
+            # The linker can reserve blocks beyond EOF. A pure clone can
+            # have the very same data stream and fewer allocated blocks.
+            # Keep the largest allocation regardless of traversal order,
+            # and keep each file's non-data allocation separately.
             self.copies += 1
-            self.shared += min(data, total)
-        else:
-            self.streams[key] = info.st_size, data
+            self.shared += min(largest, charge)
+            charge = max(largest, charge)
+        self.streams[key] = info.st_size, charge
 
     def fields(self):
         return dict(apfs_unique_bytes=self.inodes - self.shared, stat_allocated_bytes=self.inodes,
