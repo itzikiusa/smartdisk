@@ -158,7 +158,7 @@ def summarize(rows, is_build):
                 name: median(x["compiler_user_ms"] + x["compiler_system_ms"]
                              for t in trials for x in t["samples"][name]) for name in builds.PHASES}
             sizes = [t["two_checkouts"] for t in trials]
-            allocated = "stat_allocated_bytes"
+            allocated = "apfs_unique_bytes"
         else:
             result["timings_ms"] = {k: median(t["timings_ms"][k] for t in trials)
                                     for k in trials[0]["timings_ms"]}

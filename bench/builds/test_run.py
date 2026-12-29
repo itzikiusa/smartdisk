@@ -30,6 +30,8 @@ class BuildBenchmarkTests(unittest.TestCase):
         (self.root / "soft").symlink_to(name)
         self.assertEqual(run.measure_tree(self.root), dict(
             logical_bytes=5, stat_allocated_bytes=name.stat().st_blocks * 512,
+            apfs_unique_bytes=name.stat().st_blocks * 512, full_clone_count=0, full_clone_bytes=0,
+            apfs_clone_tracking=sys.platform == "darwin",
             files=1, additional_hard_links=1))
 
     def test_counter_substitutes_exactly_one_argument_without_a_shell(self):

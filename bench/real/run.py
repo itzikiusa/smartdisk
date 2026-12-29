@@ -21,6 +21,7 @@ sys.path[:0] = [str(HERE / "data"), str(HERE / "builds")]
 from test_mounted import Tool, check_online, check_offline, remove_verified_scratch, sharing
 from fixtures import environment
 from workloads import require
+from apfs_usage import Allocation
 
 GIB = 1024 ** 3
 MAIN = "fn main() -> ExitCode {"
@@ -31,7 +32,8 @@ def tree(root, digest=False):
     h = hashlib.sha256()
     start = time.monotonic()
     seen = set()
-    size = allocated = 0
+    size = 0
+    allocation = Allocation()
     device = root.stat().st_dev
     for name in ("target", "intermediates"):
         folder = root / name
@@ -58,8 +60,8 @@ def tree(root, digest=False):
             if item.st_ino not in seen:
                 seen.add(item.st_ino)
                 size += item.st_size
-                allocated += item.st_blocks * 512
-    result = dict(logical_bytes=size, stat_allocated_bytes=allocated, files=len(seen))
+                allocation.visit(path, item)
+    result = dict(logical_bytes=size, files=len(seen), **allocation.fields())
     if digest:
         result.update(seconds=time.monotonic() - start, sha256=h.hexdigest())
     return result

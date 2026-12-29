@@ -17,6 +17,8 @@ from records import CHUNK, Corpus, InvalidCorpus, elapsed, require, select
 # Share the existing macOS mount-table and safe scratch cleanup checks.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data"))
 from test_mounted import Tool, check_offline, check_online, remove_verified_scratch, sharing
+sys.path.append(str(Path(__file__).resolve().parents[1] / "real"))
+from apfs_usage import Allocation
 
 GIB = 1024 ** 3
 CODECS = ("lz4", "lzbitmap", "lzfse", "lzmesh", "lzraven", "raw")
@@ -209,6 +211,11 @@ def run(args):
         require(not any(source.samefile(directory) for directory in (scratch, *scratch.parents)),
                 "scratch cannot be inside the source tree")
         items, result["source"] = select(source, args.limit_mib * CHUNK if args.limit_mib else None)
+        original = Allocation()
+        for item in items:
+            original.visit(item.path, item.path.lstat())
+        result["original_allocation"] = original.fields()
+        require(original.inodes == result["source"]["allocated_bytes"], "source allocation changed")
         corpus = Corpus(items)
         require(corpus.logical * args.copies < args.capacity * GIB, "choose a larger logical volume")
         result["stage"] = "scratch_creation"

@@ -17,6 +17,8 @@ from statistics import median
 
 sys.dont_write_bytecode = True
 from fixtures import FIXTURES, checkout, make_volume_barrier, registry_for, toolchain
+sys.path.append(str(Path(__file__).resolve().parents[1] / "real"))
+from apfs_usage import Allocation
 
 SIDES = ("baseline", "candidate")
 PHASES = ("cold", "edit", "unchanged", "switch_new", "switch_back")
@@ -24,14 +26,16 @@ PHASES = ("cold", "edit", "unchanged", "switch_new", "switch_back")
 
 def measure_tree(root):
     seen = set()
-    files_count = logical = allocated = links = 0
+    files_count = logical = links = 0
+    allocation = Allocation()
 
     def fail(error):
         raise error
 
     for base, _, files in os.walk(root, onerror=fail):
         for name in files:
-            entry = os.lstat(os.path.join(base, name))
+            path = os.path.join(base, name)
+            entry = os.lstat(path)
             if not stat.S_ISREG(entry.st_mode):
                 continue
             if entry.st_nlink > 1:
@@ -42,9 +46,8 @@ def measure_tree(root):
                 seen.add(identity)
             files_count += 1
             logical += entry.st_size
-            allocated += entry.st_blocks * 512
-    return dict(files=files_count, logical_bytes=logical, stat_allocated_bytes=allocated,
-                additional_hard_links=links)
+            allocation.visit(path, entry)
+    return dict(files=files_count, logical_bytes=logical, additional_hard_links=links, **allocation.fields())
 
 
 def backend_bytes(command, root):
@@ -139,10 +142,11 @@ def summarize(rounds, fresh_image=False):
             # Only the first pair on a dedicated new image supports a storage ratio.
             if fresh_image and first["backend_end_bytes"] > 0:
                 physical = first["backend_end_bytes"]
-                baseline = rounds[0]["baseline"][key]["stat_allocated_bytes"]
+                native = rounds[0]["baseline"][key]
+                baseline = native.get("apfs_unique_bytes", native["stat_allocated_bytes"])
                 size["fresh_image"] = dict(
                     round=1, backend_end_bytes=physical, logical_bytes=first["logical_bytes"],
-                    baseline_stat_allocated_bytes=baseline,
+                    baseline_stat_allocated_bytes=native["stat_allocated_bytes"], baseline_apfs_bytes=baseline,
                     logical_per_backend_byte=first["logical_bytes"] / physical,
                     apfs_allocated_per_backend_byte=baseline / physical)
         result[key] = size

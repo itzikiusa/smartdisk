@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True
 from run import (Build, GIB, check_offline, check_online, remove_verified_scratch, require,
                  revision, sharing)
 from paired import BLOCK_KIB, CODECS, timing
+from apfs_usage import Allocation
 
 
 TREE_GIB = 12
@@ -45,7 +46,8 @@ def inventory(root, count, digest=False):
     device = root.lstat().st_dev
     require(root.resolve(strict=True) == root and root.is_dir(), "unexpected output root")
     seen = {}
-    logical = allocated = 0
+    logical = 0
+    allocation = Allocation()
     manifest = hashlib.sha256()
 
     def field(value):
@@ -53,7 +55,7 @@ def inventory(root, count, digest=False):
         manifest.update(value)
 
     def visit(path):
-        nonlocal logical, allocated
+        nonlocal logical
         info = path.lstat()
         require(info.st_dev == device, "unexpected filesystem under output")
         if digest:
@@ -70,7 +72,7 @@ def inventory(root, count, digest=False):
             return
         seen[info.st_ino] = len(seen)
         logical += info.st_size
-        allocated += info.st_blocks * 512
+        allocation.visit(path, info)
         if not digest:
             return
         if stat.S_ISLNK(info.st_mode):
@@ -91,7 +93,7 @@ def inventory(root, count, digest=False):
         for name in ("target", "intermediates"):
             require(stat.S_ISDIR((folder / name).lstat().st_mode), "missing compiler output directory")
         visit(folder)
-    stats = dict(files=len(seen), logical_bytes=logical, stat_allocated_bytes=allocated,
+    stats = dict(files=len(seen), logical_bytes=logical, **allocation.fields(),
                  seconds=time.monotonic() - start)
     return stats, manifest.digest() if digest else None
 
@@ -248,7 +250,7 @@ class Worktrees(Build):
     def snapshot(self, phase, count):
         row = self.volume("checkpoint") if self.tool else {}
         sizes, _ = inventory(self.root, count)
-        cost = row.get("physical_bytes", sizes["stat_allocated_bytes"])
+        cost = row.get("physical_bytes", sizes["apfs_unique_bytes"])
         require(not count or (cost > 0 and sizes["logical_bytes"] > 0), "empty build output")
         self.record(phase, tree=count, host_bytes=cost, **sizes, **row)
 

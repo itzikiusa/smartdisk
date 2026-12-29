@@ -90,9 +90,10 @@ class NativeBinary(Build):
         current = self.samples[-1]
         host = tree(self.native)
         current["native_files"] = host["files"]
-        current["native_bytes"] = host["stat_allocated_bytes"]
+        current["native_bytes"] = host["apfs_unique_bytes"]
+        current["native_allocation"] = host
         current["native_logical"] = host["logical_bytes"]
-        build_cost = current["physical_bytes"] if self.tool else current["stat_allocated_bytes"]
+        build_cost = current["physical_bytes"] if self.tool else current["apfs_unique_bytes"]
         current["combined_bytes"] = current["native_bytes"] + build_cost
 
     def run(self):
