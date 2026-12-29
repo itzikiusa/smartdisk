@@ -20,6 +20,16 @@ def abi(path, engine):
     return dict(zip(("abi_edits", "decoder_errors", "digest_errors"), map(int, matches[0])))
 
 
+def fallback(path):
+    pattern = r"Verified failed-encoding recovery in (\d+) configurations \((\d+) reopens\)\."
+    matches = re.findall(pattern, path.read_text())
+    require(len(matches) == 1, "missing fallback checks")
+    configurations, reopens = map(int, matches[0])
+    require(configurations in range(2, 11, 2) and reopens == 13 * configurations,
+            "incomplete failed-encoding recovery checks")
+    return dict(fallback_configs=configurations, fallback_reopens=reopens)
+
+
 def checks(folder):
     require((folder / "passed.txt").read_text().strip() == "Passed SmartDisk checks (mounted=1, stress=1).",
             "requires a completed mounted stress run")
@@ -33,6 +43,7 @@ def checks(folder):
         report["faults"] = events[-1]
         report["fault_events"] = events[:-1]
         report["abi"] = abi(folder / (name + "-build.log"), name)
+        report["fallback"] = fallback(folder / (name + "-direct.log"))
         success = "Verified two mounted storage policies and three selected files after remount."
         require((folder / (name + "-copy.log")).read_text().count(success) == 1,
                 "missing mounted copy verification")
@@ -50,6 +61,9 @@ def encode(data):
 
 def package(args, destination):
     evidence = checks(args.checks)
+    if args.replay:
+        require(re.fullmatch(r"[a-zA-Z0-9_-]+\.json", args.replay), "supply a replay filename")
+        evidence["replay"] = read(args.runs, args.replay)
     trials = []
     for trial in range(1, args.rounds + 1):
         for side in SIDES:
@@ -122,6 +136,7 @@ def main():
     parser.add_argument("--unshared", default="unshared.json")
     parser.add_argument("--data", default="data.json")
     parser.add_argument("--performance", help="optimization run plan filename under --runs")
+    parser.add_argument("--replay", help="mounted codec regression evidence filename under --runs")
     parser.add_argument("--live", action="append", help="verified live read trial filename under --runs")
     args = parser.parse_args()
     if args.output.exists() or min(args.rounds, args.feedback_rounds, args.split_rounds) < 1:

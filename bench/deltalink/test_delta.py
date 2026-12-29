@@ -1,5 +1,6 @@
 """Exercise publication with mock Rust and patch processes inside private temporary roots."""
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 import os
@@ -94,6 +95,10 @@ class DeltaTests(unittest.TestCase):
         else:
             dest.write_bytes(source.read_bytes())
             dest.chmod(0o600 if self.fault == "mode" else 0o700)
+        if self.fault == "post-sync":
+            # The helper reports its successful pre-sync comparison. Simulate
+            # a damaged last byte becoming visible only after sync.
+            dest.write_bytes(self.payload[:-1] + bytes([self.payload[-1] ^ 1]))
         if self.fault == "public-swap":
             self.public.rename(self.public.with_name("previous"))
             self.public.write_bytes(prior)
@@ -160,6 +165,115 @@ class DeltaTests(unittest.TestCase):
         else:
             os.link(self.expected, self.public)
         return self.trial.verify_link(linked=True)
+
+    def test_native_digest_is_per_generation_and_stays_out_of_reports(self):
+        for index, tail in enumerate((b"first", b"other"), start=1):
+            payload = b"x" * (1024 * 1024) + tail
+            row = self.build(payload, copy=True)
+            state = json.loads((self.home / "generation.json").read_text())
+            self.assertEqual(state["generation"], index)
+            self.assertEqual(state["native_sha256"], hashlib.sha256(payload).hexdigest())
+            self.assertIs(type(row["delta"]["post_sync_verify_ns"]), int)
+            self.assertGreaterEqual(row["delta"]["post_sync_verify_ns"], 0)
+            self.assertEqual(row["delta"]["verify_ns"], 1)
+            report = json.dumps(self.trial.publications)
+            self.assertNotIn(state["native_sha256"], report)
+            self.assertNotIn(str(self.stage), report)
+
+    def test_post_sync_damage_preserves_previous_generation_and_blocks_retry(self):
+        self.build(b"old", copy=True)
+        state = self.home / "generation.json"
+        before = state.read_bytes()
+        self.payload = b"new"
+        self.fault = "post-sync"
+        with self.assertRaisesRegex(ValueError, "post-sync verification failed, private stage retained"):
+            self.invoke()
+        self.assertEqual(state.read_bytes(), before)
+        self.assertEqual(self.public.read_bytes(), b"old")
+        self.assertEqual(self.expected.read_bytes(), b"old")
+        self.assertFalse((self.home / "2").exists())
+        self.assertFalse(list(self.stage.iterdir()))
+        rejected = self.home / "failed-stage"
+        self.assertEqual(rejected.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((rejected / "candidate").read_bytes(), b"nev")
+        self.assertEqual((rejected / "candidate").stat().st_nlink, 1)
+        with self.assertRaisesRegex(ValueError, "failed stage retained"):
+            self.invoke()
+        self.assertEqual(self.compile.call_count, 2)
+
+    def test_redirected_failure_is_never_adopted_or_retained(self):
+        other = self.trial.work / "unrelated"
+        other.write_bytes(b"preserve")
+
+        def replace_before_failure(_native, stage, _label):
+            stage.unlink()
+            stage.symlink_to(other)
+            raise OSError("changed stage")
+
+        with patch.object(wrapper, "verified_digest", side_effect=replace_before_failure):
+            with self.assertRaisesRegex(ValueError, "could not safely retain"):
+                self.invoke()
+        self.assertFalse((self.home / "failed-stage").exists())
+        self.assertFalse(self.expected.exists())
+        self.assertEqual(other.read_bytes(), b"preserve")
+        self.assertEqual(other.stat().st_nlink, 1)
+
+    def overwrite_preserving_mtime(self, path, data):
+        before = path.stat()
+        self.assertEqual(len(data), before.st_size)
+        path.write_bytes(data)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    def test_equal_damage_in_private_and_distinct_public_copy_before_first_verify(self):
+        self.assertEqual(self.invoke(), 0)
+        state = self.home / "generation.json"
+        before = state.read_bytes()
+        self.overwrite_preserving_mtime(self.expected, b"stale")
+        self.public.write_bytes(b"stale")
+        self.public.chmod(0o700)
+        for action in ("--verify", "--verify-cargo"):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "differs from the native candidate"):
+                self.control(action)
+        self.assertEqual(state.read_bytes(), before)
+        self.assertEqual(self.public.read_bytes(), b"stale")
+        self.assertEqual((self.home / "1").read_bytes(), b"stale")
+        with self.assertRaisesRegex(ValueError, "has not been verified"):
+            self.invoke()
+
+    def test_shared_inode_corruption_is_checked_against_native_bytes_on_every_verify(self):
+        self.build(b"right")
+        self.assertTrue(self.public.samefile(self.expected))
+        self.overwrite_preserving_mtime(self.expected, b"wrong")
+        for action in ("--verify", "--verify-cargo"):
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, "differs from the native candidate"):
+                self.control(action)
+
+    def test_refreshed_public_clone_cannot_legitimize_damaged_private_bytes(self):
+        self.build(b"right", copy=True)
+        state = self.home / "generation.json"
+        before = state.read_bytes()
+        st = self.public.stat()
+        self.public.rename(self.public.with_name("previous"))
+        self.public.write_bytes(b"wrong")
+        self.public.chmod(st.st_mode & 0o777)
+        os.utime(self.public, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.overwrite_preserving_mtime(self.expected, b"wrong")
+        with self.assertRaisesRegex(ValueError, "differs from the native candidate"):
+            self.control("--verify-cargo")
+        self.assertEqual(state.read_bytes(), before)
+
+    def test_missing_or_invalid_native_digest_requires_a_new_trial(self):
+        self.build(b"valid")
+        state = self.home / "generation.json"
+        metadata = json.loads(state.read_text())
+        del metadata["native_sha256"]
+        for override in ({}, {"native_sha256": 42}, {"native_sha256": "a" * 63}, {"native_sha256": "x" * 64}):
+            state.write_text(json.dumps(dict(metadata, **override)))
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, "invalid native digest"):
+                self.control("--verify")
+        state.write_text(json.dumps(dict(metadata, native_sha256="0" * 64)))
+        with self.assertRaisesRegex(ValueError, "differs from the native candidate"):
+            self.control("--verify")
 
     def test_cargo_public_copy_counts_separately_and_survives_reuse(self):
         row = self.build(b"one", copy=True)

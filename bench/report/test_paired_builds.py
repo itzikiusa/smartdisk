@@ -154,6 +154,7 @@ class PairedEvidence(unittest.TestCase):
             lambda r: phase(r, "rust", "edit")["helper"]["metrics"].update(errors=2),
             lambda r: phase(r, "rust", "edit")["helper"]["parts_ns"].update(backend=55),
             lambda r: phase(r, "delta", "edit")["delta"].update(cloned=False),
+            lambda r: phase(r, "delta", "edit")["delta"].update(post_sync_verify_ns=0),
             lambda r: phase(r, "local", "edit")["delta"].update(changed_bytes=10**9),
         ):
             with self.subTest(line=mutate.__code__.co_firstlineno), self.assertRaises(ValueError):

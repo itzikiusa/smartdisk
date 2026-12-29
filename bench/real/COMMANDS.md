@@ -1,6 +1,6 @@
 # Measuring time from command launch to return
 
-Use this trial for the wait at the terminal, especially when a launcher adds work outside Cargo. [Paired builds](PAIRED.md) separate compiler time and verification and also run core tests. The command trial ends after a restore, a manifest check across remount and a fresh build. Its space measurements omit the later core test build.
+Use this trial to measure the wait at the terminal, including work that a launcher performs outside Cargo. [Paired builds](PAIRED.md) separate compiler time and verification and also run core tests. The command trial restores the source, compares output trees across remount and requires Cargo to reuse the executable. It measures retained space before any test build.
 
 ## Run
 
@@ -14,16 +14,17 @@ python3 -B bench/real/commands.py \
   --registry "$HOME/.cargo/registry" --cargo "$CARGO_BIN" --scratch "$private" \
   --tool "$HELPER" --jobs 4 --incremental --edits 8 --varied-edits \
   --codec lzmesh --block-kib 128 --dedup on \
-  --mode volume --mode units --mode native-final \
+  --mode volume --mode package --mode units --mode native-final \
   --mode compressed-final --patch "$private/patch" > "$private/result.json"
 ```
 
-Choose one or more modes. Direct Cargo on APFS always runs as the control. Cargo and rustc 1.100.0 support all modes in this experiment. Omit `units` with 1.99.1. Supply `--patch` only when requesting `compressed-final`. The command above uses LZMesh on macOS 27 or later. Use `--codec lzbitmap --block-kib 64` for the builds preset. Keep the same toolchain, commit, edits, flags and job count when comparing engines.
+Choose one or more modes. Direct Cargo on APFS always runs as the control. Cargo and rustc 1.100.0 support all modes in this experiment. Omit `units` and `package` with 1.99.1. Supply `--patch` only when requesting `compressed-final`. The command above uses LZMesh on macOS 27 or later. Use `--codec lzbitmap --block-kib 64` for the builds preset. Keep the same toolchain, commit, edits, flags and job count when comparing engines.
 
 | Candidate | Placement | Work included in the command |
 | --- | --- | --- |
 | `volume` | All Cargo output on SmartDisk | Helper setup and Cargo |
-| [`units`](../cargo_units/) | One package's unit folder and the target directory on the host | Helper, launcher, session checks, Cargo and validation of fresh hits |
+| `package` | One package and the public target on native storage | Built-in helper checks the session, runs Cargo and verifies output identities and APFS clone identity or byte equality before returning |
+| [`units`](../cargo_units/) | One package's unit folder and the target directory on the host | Helper, Python launcher, session checks, Cargo and validation of fresh hits |
 | [`native-final`](../cargo_edits/) | Final link on native APFS | Helper, launcher, compiler wrapper, Cargo and automatic output check |
 | [`compressed-final`](../cargo_edits/) | Native temporary link, verified changed ranges published on SmartDisk | Helper, launcher, compiler wrapper, Cargo, publication and automatic output check |
 
@@ -31,9 +32,13 @@ Choose one or more modes. Direct Cargo on APFS always runs as the control. Cargo
 
 Each candidate has a private archive, Cargo home, registry clone and output roots. The clean builds run serially in the listed order. They start with empty output trees and can benefit from operating system caches. The experiment alternates the order of matched edits using the same design as the paired build trial. It records a follow-up unchanged command for each edit. Use an edit count divisible by the number of participants, or twice that number for an odd participant count, for a complete cycle. The `--varied-edits` flag changes code and literal sizes. The `--keep-debug-info` flag disables stripping for ottod in every participant's private Cargo config.
 
-- `seconds` starts immediately before launching the subprocess and ends on its return. Command CPU includes child processes. The persistent helper's CPU, peak resident memory and writes are separate. Helper counters span the edit and the independent probes through the closing checkpoint.
-- The two publication modes already include their output checks in `seconds`. Only the package mode has an optional separate `verify` command. The harness runs it after every successful invocation and reports its full cost in `external_check_s`. Add that once per edit to model always running both commands.
+- **First use** adds the required launcher initialization to the first command. The Python modes have separate `init` and `cold` samples. In the report, `cold_s` is the sum of `init_s` and `first_build_s`. The built-in package command performs its setup during the first build. Preparing the private sources and mounting the volume are separate.
+- **Command time** starts immediately before launching the subprocess and ends on its return. The command's `seconds` include any automatic checks. The built-in package mode requires a new `Verified native target` receipt from each command, including cache hits. The benchmark records only `builtin_verified` from that receipt. Its cost is included in the command time. The two final-link launchers also measure their automatic checks separately in `included_check_s`.
+- **Independent package checks** run after each package build. For `units`, the harness times a separate Python `verify` command with a digest and byte comparison. For `package`, it times a direct comparison of both files. The report's optional edit timing adds `external_check_s` once to each package edit before calculating medians. First use, warm builds, CPU and helper measurements stay fixed.
+- **Resource use** covers different intervals. Command CPU counts the process and its children from launch through return. The persistent helper counters span the edit and the independent probes through the closing checkpoint. Peak RSS is a process high-water mark through the edits.
 - Percentage changes use the median of matched edit percentages. The 5% count compares each edit to the same native edit. Ratios of the displayed median times can differ from the median percentage.
-- The harness always executes the expected binary, hashes complete output trees before and after reopening, and requires a fresh final Cargo hit. Independent correctness probes and one-time mount and session initialization stay outside the command timer.
-- Storage includes the entire mounted store at checkpoint plus native files retained by a split configuration, with full APFS clones counted once per inventory. Temporary scratch, source archives, registry clones and compiler logs are separate. Transient peaks can require more space.
+- On Apple Silicon, the harness checks the linker's executable signature with `codesign --verify --strict` outside the command clock before each execution. It executes the expected binary, hashes complete output trees before and after reopening, and requires a fresh final Cargo hit. The report checks the restored file counts, logical sizes and executable size against the readback evidence.
+- The built-in package command includes the cost of flushing the compressed cache before accepting the native output. Other launchers rely on the independent checkpoints. Helper counters can include the separate signature and byte checks.
+- **Retained storage** includes the entire mounted store at checkpoint plus native files retained by the selected configuration, with full APFS clones counted once per inventory. Temporary scratch, source archives, registry clones and compiler logs are separate.
+- **Changed ranges** uses native staging during each link. The report takes the largest sampled logical size of temporary files across the initial build, edits and restoration. This peak can miss short-lived files. `changed_bytes` and `patch_seconds` report medians for edits only. The patch is inside Cargo time. Earlier captures without these counters show the measurement as unavailable.
 - Successful runs remove their own scratch after checking the mount table. On failure the retained private fixture may contain source and logs. Check for live mounts before handling it.

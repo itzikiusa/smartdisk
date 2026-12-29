@@ -21,8 +21,8 @@ from paired import PairedBuild, schedule, helper_sample, check_log, CODECS, BLOC
 from run import GIB, HERE, remove_verified_scratch, require, tree, check_online
 from feedback import validate
 
-MODES = ("volume", "units", "native-final", "compressed-final")
-HOST_LINK = ("native-final", "units")
+MODES = ("volume", "units", "package", "native-final", "compressed-final")
+HOST_LINK = ("native-final", "units", "package")
 
 
 class Command(PairedBuild):
@@ -41,7 +41,10 @@ class Command(PairedBuild):
             key = hashlib.sha256(os.fsencode(self.src)).hexdigest()[:32]
             self.cache = self.root / "cargo" / key
             self.binary = self.cache / "target/debug/ottod"
-            if mode != "volume":
+            if mode == "package":
+                self.prefix = [args.tool, "run", self.store, "--rust-package-dir", self.native, "--"]
+                self.binary = self.native / "target/debug/ottod"
+            elif mode != "volume":
                 launcher = "cargo_units" if mode == "units" else "cargo_edits"
                 self.launcher = ["/usr/bin/python3", "-I", "-B", HERE / launcher / "run.py",
                                  "--native", self.native, "--cargo", args.cargo, "--package", "ottod",
@@ -56,17 +59,25 @@ class Command(PairedBuild):
         parts = self.launcher + [action] if self.launcher else [
             self.args.cargo, "build", "--offline", "--locked", "--package", "ottod", "--bin", "ottod",
             "--jobs", str(self.args.jobs), "--message-format=json"]
-        if self.tool and not self.launcher and "DYLD_FALLBACK_LIBRARY_PATH" in self.env:
+        if self.mode == "volume" and "DYLD_FALLBACK_LIBRARY_PATH" in self.env:
             # Hardened launchers discard DYLD variables. Restore the isolated toolchain's
             # rust-objcopy library path for Cargo, exactly as the two opt-in launchers do.
             parts = ["/usr/bin/env", "DYLD_FALLBACK_LIBRARY_PATH=" + self.env["DYLD_FALLBACK_LIBRARY_PATH"], *parts]
         with self.log.open("ab") as log:
             command = self.prefix + parts
+            offset = log.tell()
             first = resource.getrusage(resource.RUSAGE_CHILDREN)
             start = time.perf_counter()
             proc = sp.run(command, cwd=self.src, env=self.env, stdout=sp.PIPE, stderr=log)
             end = time.perf_counter()
             last = resource.getrusage(resource.RUSAGE_CHILDREN)
+            if self.mode == "package" and proc.returncode == 0:
+                # Inspect only this invocation's stderr before appending Cargo JSON.
+                # The receipt contains a private target path. Record only its presence.
+                with self.log.open("rb") as diagnostics:
+                    diagnostics.seek(offset)
+                    require(any(line.startswith(b"Verified native target ") for line in diagnostics),
+                            "missing built-in package verification")
             log.write(proc.stdout)
         return proc, dict(seconds=end - start, user_seconds=last.ru_utime - first.ru_utime,
                           system_seconds=last.ru_stime - first.ru_stime)
@@ -98,12 +109,27 @@ class Command(PairedBuild):
         info = self.binary.lstat()
         require(self.binary.resolve(strict=True) == self.binary and self.binary.is_file()
                 and info.st_dev == expected.stat().st_dev and info.st_size > 0, "incorrect executable placement")
+        if platform.machine() == "arm64":
+            sp.run(["/usr/bin/codesign", "--verify", "--strict", self.binary], check=True,
+                   stdout=sp.DEVNULL, stderr=sp.PIPE)
         command = "smartdisk-benchmark" if tag else "prewarm-exec"
         output = sp.check_output([self.binary, command], cwd=self.src, env=self.env)
         require(output == ((tag + "\n").encode() if tag else b""), "wrong executable")
         return info.st_size
 
     def verify_unit(self):
+        if self.mode == "package":
+            # An independent full comparison after the built-in identity
+            # and APFS clone or byte checks have already passed.
+            start = time.perf_counter()
+            private, = (self.native / "package").glob("*/out/ottod")
+            require(private.resolve(strict=True) == private and private.is_file()
+                    and private.stat().st_dev == self.work.stat().st_dev, "wrong private binary")
+            with private.open("rb") as source, self.binary.open("rb") as public:
+                while data := source.read(1024**2):
+                    require(public.read(len(data)) == data, "different package outputs")
+                require(not public.read(1), "unexpected trailing bytes")
+            return time.perf_counter() - start
         proc, clock = self.invoke("verify")
         proc.check_returncode()
         receipt = json.loads(proc.stdout)
@@ -128,6 +154,14 @@ class Command(PairedBuild):
         row = dict(clock, fresh=fresh, tag=tag, verified=True)
         if not self.launcher:
             validate(proc.stdout, proc.returncode, fresh)
+            if self.mode == "package":
+                row["builtin_verified"] = True
+                if phase == "cold":
+                    self.cache, = self.root.glob(".smartdisk-package-*")
+                    link = self.cache / "intermediates/debug/build/ottod"
+                    require(self.cache.stat().st_dev == self.root.stat().st_dev and link.is_symlink()
+                            and link.samefile(self.native / "package"), "incorrect package location")
+                row["external_check_s"] = self.verify_unit()
         else:
             published = json.loads(proc.stdout)
             require(published["status"] == 0 and published["executable"] == str(self.binary)
@@ -142,7 +176,15 @@ class Command(PairedBuild):
                 require(published["reused"] is fresh and published["verified"] is True,
                         "unexpected wrapper verification or reuse")
                 row["included_check_s"] = published["verify_seconds"]
+                if self.mode == "compressed-final" and not fresh:
+                    row.update(native_peak_bytes=published["native_peak_bytes"],
+                               changed_bytes=published["changed_bytes"], patch_seconds=published["patch_seconds"])
         row["binary_bytes"] = self.check(tag)
+        if "native_peak_bytes" in row:
+            require(type(row["native_peak_bytes"]) is int and type(row["changed_bytes"]) is int
+                    and row["native_peak_bytes"] >= row["binary_bytes"] >= row["changed_bytes"] >= 0
+                    and (phase != "cold" or row["changed_bytes"] == row["binary_bytes"])
+                    and 0 < row["patch_seconds"] <= row["cargo_seconds"], "invalid native staging receipt")
         if before:
             row["helper"] = helper_sample(before, self.volume("checkpoint"))
         with self.log.open("rb") as log:
@@ -174,7 +216,7 @@ class Command(PairedBuild):
             before[k][f] == after[k][f] for k in before for f in ("files", "logical_bytes", "sha256")),
             "output changed across remount")
         size = self.check(None)
-        if self.mode == "units":
+        if self.mode in ("units", "package"):
             self.verify_unit()
         self.record("reread", verified=True, binary_bytes=size,
                     inventory=after,

@@ -152,6 +152,10 @@ class Build:
         self.samples.append(row)
         print(name, round(sample.get("seconds", 0), 3), sample.get("physical_bytes", ""), file=sys.stderr, flush=True)
 
+    def verify_output(self, name):
+        """Placement-specific checks go before the first executable probe."""
+        return {}
+
     def build(self, name, tag=None, tests=False):
         require(shutil.disk_usage(self.work).free >= 32 * GIB, "less than 32 GiB free")
         if self.tool:
@@ -165,8 +169,11 @@ class Build:
                    cwd=self.src, env=self.env, stdout=f, stderr=sp.STDOUT, check=True)
             seconds = time.perf_counter() - start
             done = resource.getrusage(resource.RUSAGE_CHILDREN)
-        extra = {}
+        extra = self.verify_output(name)
         if not tests:
+            if platform.machine() == "arm64":
+                sp.run(["/usr/bin/codesign", "--verify", "--strict", self.binary], check=True,
+                       stdout=sp.DEVNULL, stderr=sp.PIPE)
             require(sp.check_output([self.binary, "prewarm-exec"], cwd=self.src, env=self.env) == b"",
                     "executable probe failed")
             if tag:

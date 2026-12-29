@@ -33,24 +33,34 @@ def package(directory, plan):
     return plan
 
 
-def collect(raw, project, current, archives):
-    """Only pool baseline phases when project, build settings and engine archives match."""
-    baseline = raw["baseline"]
+def original_builds(baseline, project, archives):
+    """Pin the earlier archives separately. Never pool them with current runs."""
     require(re.fullmatch("[0-9a-f]{40}", baseline["commit"]), "missing original implementation")
+    initial = baseline.get("engine_builds", archives)
+    require(set(initial) == set(archives) == {"rust", "blood"}
+            and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in initial.values()),
+            "missing original archive identities")
+    for run in baseline["runs"]:
+        require(all(run[k] == v for k, v in project.items()), "mismatched original build settings")
+        if run["config"]:
+            c = run["config"]
+            require(c["engine"] in initial and c["engine_build"] == initial[c["engine"]],
+                    "unexpected original archive")
+            require(c["codec"] == "lzbitmap" and c["block_bytes"] == 65536 and c["shared_blocks"],
+                    "unexpected original settings")
+    return projects(baseline["runs"])
+
+
+def collect(raw, project, current, archives):
+    """Only compare paired workloads and tuning experiments on current archives."""
+    baseline = raw["baseline"]
+    before = original_builds(baseline, project, archives)
     plan = {k: project[k] for k in ("revision", "rustc", "jobs", "incremental")}
 
     def check(config):
         if config:
             require(config["engine_build"] == archives[config["engine"]], "unexpected block archive")
 
-    for run in baseline["runs"]:
-        check(run["config"])
-        require(all(run[k] == v for k, v in project.items()), "mismatched original build settings")
-        if run["config"]:
-            c = run["config"]
-            require(c["codec"] == "lzbitmap" and c["block_bytes"] == 65536 and c["shared_blocks"],
-                    "unexpected original settings")
-    before = projects(baseline["runs"])
     for item in raw["paired"]["runs"]:
         run = item["record"]
         require(all(run[k] == v for k, v in plan.items()), "paired build used a different project")
@@ -65,6 +75,7 @@ def collect(raw, project, current, archives):
             check(run["config"])
             require(all(run[k] == v for k, v in plan.items()), "worktrees use a different project")
     return dict(before=before, baseline=baseline["commit"], current=current,
+                baseline_archives=baseline.get("engine_builds", archives), current_archives=archives,
                 commands=workflows.collect(raw.get("commands", []), project, archives),
                 paired=paired_builds.collect(raw["paired"]), tuning=tuning.collect(raw["tuning"]),
                 trees=worktree_storage.collect(raw["trees"]))
@@ -77,6 +88,16 @@ def markdown(data):
     yield (f'The original runs used the storage implementation at `{data["baseline"][:10]}`. '
            "The table compares separate runs on a shared Mac. Host load varied. "
            "Use the alternating edits below to compare changes under similar load.\n")
+    if data.get("baseline_archives") != data.get("current_archives"):
+        yield ("The original builds predate the fix for rejected compression candidates. "
+               "The alternating builds and tuning trials all use the updated engines. "
+               "Only the historical table uses the earlier binaries.\n")
+        yield "| Engine | Original archive SHA-256 | Updated archive SHA-256 |"
+        yield "| --- | --- | --- |"
+        for engine in sorted(data["current_archives"]):
+            yield (f'| {engine.capitalize()} | `{data["baseline_archives"][engine]}` | '
+                   f'`{data["current_archives"][engine]}` |')
+        yield ""
     yield "| Version | Storage | Clean build | Edited build | No changes after edit | After tests |"
     yield "| --- | --- | ---: | ---: | ---: | ---: |"
     for group, label in (("before", "Original"), ("current", "Updated")):

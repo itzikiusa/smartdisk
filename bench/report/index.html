@@ -135,19 +135,29 @@
       <h2>How long until the command returns?</h2>
       <div class="controls">
         <label>Build and storage<select id="workflow-trial"></select></label>
-        <label>Time measured<select id="workflow-clock">
+        <label>Edit timing<select id="workflow-clock">
           <option value="" selected>From launch to return</option>
-          <option value="checked_">Add package verification</option>
+          <option value="checked_">Add independent package check</option>
+        </select></label>
+        <label>Target space gain<select id="workflow-goal">
+          <option value="1">Any gain</option><option value="2" selected>2×</option>
+          <option value="3">3×</option><option value="4">4×</option><option value="5">5×</option>
         </select></label>
       </div>
+      <div id="workflow-answer" role="status"></div>
+      <div id="workflow-plot"></div>
+      <p class="note">Each dot compares the same edit on SmartDisk and native APFS. The shaded area ends at 5% slower. The vertical line marks equal time. The number on the right is the median.</p>
       <div id="workflow-times"></div>
       <p class="note" id="workflow-note"></p>
+      <p class="note" id="workflow-staging" hidden></p>
       <details>
         <summary>Resource use per edit and native space</summary>
         <div id="workflow-cost"></div>
         <div id="workflow-breakdown"></div>
-        <p>Range covers matched edits. Cargo and launcher times are separated only for managed placements. The automatic check is already in the command time. Other launcher time excludes Cargo and this check.</p>
-        <p>Host totals include the compressed store and the native part after restoring the source. CPU is cumulative across cores. The helper peak covers the process lifetime through that edit. The native package keeps the target and the selected package on the host.</p>
+        <div id="workflow-samples"></div>
+        <p>Both package modes keep the selected package and final target on native storage. The built-in command checks output identities and verifies an APFS clone or byte equality before returning. Its check has no separate timer. The optional check adds a direct byte comparison for the built-in mode or a separate launcher invocation with hashing and comparison for Python.</p>
+        <p>First use excludes mounting and source preparation. Cargo and launcher times are separated only for Python launchers. Other launcher time excludes Cargo and the separately timed automatic check. The harness also runs the executable, compares output trees after reopening and requires a fresh Cargo hit.</p>
+        <p>Changing the edit timing leaves resource measurements fixed. Command CPU includes child processes. Helper CPU and writes include independent probes through the closing checkpoint. Helper peak RSS covers the process lifetime through the edits. Host totals include the entire store and retained native outputs.</p>
       </details>
     </div>
     <h2>How much time does a rebuild add?</h2>

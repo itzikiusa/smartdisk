@@ -3,8 +3,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from archive import abi, encode
-from collect import gui_trials, projects, scale_check, SIDES
+from archive import abi, encode, fallback
+from collect import codec_replay, gui_trials, projects, scale_check, SIDES
+from performance import original_builds
 
 
 def example_trial(side):
@@ -29,6 +30,58 @@ def example_trial(side):
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.trials = [example_trial(side) for side in SIDES]
+
+    def test_fallback_requires_paired_modes_and_all_reopens(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / "direct.log"
+            line = "Verified failed-encoding recovery in 10 configurations (130 reopens).\n"
+            log.write_text(line)
+            self.assertEqual(fallback(log), dict(fallback_configs=10, fallback_reopens=130))
+            for bad in ("", line * 2, line.replace("130", "129"), line.replace("10", "9").replace("130", "117")):
+                log.write_text(bad)
+                with self.assertRaises(ValueError):
+                    fallback(log)
+
+    def test_codec_replay_checks_builds_all_four_modes_and_the_initial_write(self):
+        archives = dict(rust="a" * 64, blood="b" * 64)
+        cases = []
+        for first, other in (("rust", "blood"), ("blood", "rust")):
+            for shared in (False, True):
+                sessions = [dict(engine=e, engine_build=archives[e], fallbacks=n)
+                            for e, n in ((first, 2), (other, 1), (first, 0))]
+                cases.append(dict(shared=shared, sessions=sessions, bytes=17301504, partial_writes=128))
+        report = dict(cases=cases, verified=True, expected_fallback=True)
+        self.assertEqual(codec_replay(report, archives),
+                         dict(codec_rejections=12, replay_mounts=12, replay_partial_writes=512))
+        for sample in (cases[:-1], cases[:-1] + cases[:1]):
+            with self.assertRaises(ValueError):
+                codec_replay(dict(report, cases=sample), archives)
+        for i, updates in ((0, dict(fallbacks=0)), (1, dict(engine_build="e" * 64)),
+                           (1, dict(engine="rust", engine_build=archives["rust"])), (2, dict(fallbacks=-1))):
+            failed = copy.deepcopy(report)
+            failed["cases"][0]["sessions"][i].update(updates)
+            with self.assertRaises(ValueError):
+                codec_replay(failed, archives)
+
+    def test_historical_engine_identities_are_pinned_and_cannot_mix(self):
+        initial = dict(blood="b" * 64, rust="c" * 64)
+        current = dict(blood="d" * 64, rust="e" * 64)
+        project = {k: self.trials[0][k] for k in ("revision", "jobs", "edits", "incremental", "rustc")}
+        for run in self.trials:
+            cfg = run["config"]
+            if cfg:
+                cfg["engine_build"] = initial[cfg["engine"]]
+        base = dict(commit="1" * 40, engine_builds=initial, runs=self.trials)
+        self.assertEqual(original_builds(base, project, current), projects(self.trials))
+        for archives in (current, dict(rust=initial["rust"]), dict(initial, blood="unknown")):
+            with self.assertRaises(ValueError):
+                original_builds(dict(base, engine_builds=archives), project, current)
+        mixed = copy.deepcopy(self.trials)
+        for run in mixed:
+            if run["config"] and run["config"]["engine"] == "rust":
+                run["config"]["engine_build"] = current["rust"]
+        with self.assertRaises(ValueError):
+            original_builds(dict(base, runs=self.trials + mixed), project, current)
 
     def test_gui_requires_paired_launches_and_matching_bundle_sizes(self):
         tools = {k: dict(app_bytes=700, helper_bytes=450) for k in ("blood", "rust")}

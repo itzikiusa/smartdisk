@@ -19,7 +19,7 @@ from hotlink.wrapper import cargo_output, create_json, directory, option, regula
 MANAGED = ".smartdisk-deltalink"
 PATCH_COUNTS = ("bytes", "old_bytes", "changed_bytes", "write_calls", "block_bytes", "clone_ns",
                 "compare_ns", "copy_ns", "sync_ns", "verify_ns")
-STAGE_COUNTS = ("stage_ns", "patch_ns", "publish_ns", "native_peak_bytes",
+STAGE_COUNTS = ("stage_ns", "patch_ns", "post_sync_verify_ns", "publish_ns", "native_peak_bytes",
                 "native_peak_allocated_bytes", "native_final_bytes")
 
 
@@ -44,6 +44,31 @@ def counters(row, size, old_size, *, published=False):
         require(row["native_final_bytes"] == 0 and row["native_peak_bytes"] >= size,
                 "inconsistent scratch accounting")
     return dict({k: row[k] for k in keys}, verified=True, cloned=row["cloned"])
+
+
+def verified_digest(reference, copy, label):
+    """Hash the reference while comparing two independent streams, even for hard links."""
+    digest = hashlib.sha256()
+    with ExitStack() as streams:
+        opened = []
+        for path in (reference, copy):
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stream = streams.enter_context(os.fdopen(fd, "rb"))
+            st = os.fstat(fd)
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_size > 0
+                    and os.path.samestat(st, path.lstat()), "invalid verification input")
+            opened.append((path, stream, st))
+        original, other = (entry[1] for entry in opened)
+        while chunk := original.read(1024 * 1024):
+            require(other.read(len(chunk)) == chunk, label + " bytes differ")
+            digest.update(chunk)
+        require(not other.read(1), label + " has trailing bytes")
+        for path, stream, before in opened:
+            after = os.fstat(stream.fileno())
+            require(stream.tell() == before.st_size == after.st_size
+                    and before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns
+                    and os.path.samestat(before, path.lstat()), "file changed during verification")
+    return digest.hexdigest()
 
 
 def compile_native(command, stage):
@@ -85,6 +110,7 @@ class Session:
         self.owner = self.home / "owner.json"
         self.token = target / (MANAGED + "-id")
         self.state = self.home / "generation.json"
+        self.rejected = self.home / "failed-stage"
         self.public = target / "debug" / binary
         require(re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", binary), "invalid binary name")
         require(target.parent == build.parent and target != build
@@ -101,6 +127,7 @@ class Session:
             return
 
         directory(self.home)
+        require(not os.path.lexists(self.rejected), "failed stage retained for inspection, use a fresh trial")
         regular(self.owner)
         self.lock = self.owner.open()
         try:
@@ -133,6 +160,9 @@ class Session:
             regular(self.state)
             data = json.loads(self.state.read_text())
             require(type(data["generation"]) is int and data["generation"] > 0, "bad generation")
+            digest = data.get("native_sha256")
+            require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest),
+                    "missing or invalid native digest, use a fresh trial")
             return data
 
     def check_owner(self):
@@ -194,6 +224,16 @@ class Session:
         require(old.stat().st_nlink == links, "unexpected executable links")
         return expected, old, public
 
+    def retain_failed_stage(self, staged, prepared):
+        """Keep only an owned, private candidate. Never replace an existing failure."""
+        self.check_owner()
+        directory(staged.parent)
+        require(staged.parent.parent == self.home and stat.S_IMODE(staged.parent.lstat().st_mode) == 0o700
+                and regular(staged) == prepared
+                and staged.stat().st_dev == self.home.stat().st_dev, "unsafe failed stage")
+        self.rejected.mkdir(mode=0o700)
+        os.link(staged, self.rejected / "candidate", follow_symlinks=False)
+
     def compile(self, command, emit_index, suffix):
         expected, old, _ = self.outputs(suffix, restore=True)
         dep_info = expected.with_name(expected.name + ".d")
@@ -212,6 +252,7 @@ class Session:
                 self.outputs(suffix)
                 dep_inode = regular(dep_info)[0]
                 identity = regular(new)
+                native_ctime = new.stat().st_ctime_ns
                 require(list(new.parent.iterdir()) == [new] and os.access(new, os.X_OK),
                         "unsupported link products")
                 start = time.monotonic_ns()
@@ -219,19 +260,32 @@ class Session:
                 stats["patch_ns"] = time.monotonic_ns() - start
                 stats.update(counters(json.loads(raw), identity[1], old.stat().st_size if old else 0))
                 prepared = regular(staged)
-                require(regular(new) == identity and prepared[1] == identity[1]
-                        and new.stat().st_mode == staged.stat().st_mode
+                require(regular(new) == identity and new.stat().st_mode == staged.stat().st_mode
                         and list(staged.parent.iterdir()) == [staged], "bad staged executable")
+                # The helper's byte comparison precedes fsync. Read both files
+                # again after sync and bind this generation to the native bytes.
+                start = time.monotonic_ns()
+                try:
+                    native_digest = verified_digest(new, staged, "post-sync staged executable")
+                    require(regular(new) == identity and new.stat().st_ctime_ns == native_ctime,
+                            "native candidate changed during patching")
+                except (OSError, ValueError) as error:
+                    try:
+                        self.retain_failed_stage(staged, prepared)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        raise ValueError("post-sync verification failed, could not safely retain the stage") from error
+                    raise ValueError("post-sync verification failed, private stage retained for inspection") from error
+                stats["post_sync_verify_ns"] = time.monotonic_ns() - start
             require(not any(self.native.iterdir()), "native link survived staging")
             stats["native_final_bytes"] = 0
             self.check_owner()
             self.outputs(suffix)
             require(regular(staged) == prepared and regular(dep_info)[0] == dep_inode,
                     "staged files changed before publication")
-            self.publish(staged, expected, old, suffix, dep_inode, stats)
+            self.publish(staged, expected, old, suffix, dep_inode, native_digest, stats)
         return 0
 
-    def publish(self, staged, expected, old, suffix, dep_inode, stats):
+    def publish(self, staged, expected, old, suffix, dep_inode, native_digest, stats):
         start = time.monotonic_ns()
         generation = (self.previous["generation"] if old else 0) + 1
         anchor = self.home / str(generation)
@@ -248,7 +302,7 @@ class Session:
                 stats["publish_ns"] = time.monotonic_ns() - start
                 create_json(manifest, dict(generation=generation, identity=identity, dep_inode=dep_inode,
                                            deps_inode=self.deps_inode, out_dir=str(self.deps.relative_to(self.build)),
-                                           suffix=suffix, delta=stats))
+                                           suffix=suffix, native_sha256=native_digest, delta=stats))
                 if old:
                     os.replace(manifest, self.state)
                 else:
@@ -275,14 +329,9 @@ class Session:
         require(self.previous is not None, "Cargo did not invoke the delta wrapper")
         expected, anchor, public = self.outputs(self.previous["suffix"], verifying=True, after_cargo=after_cargo)
         same = public["same_inode"]
-        digest = hashlib.sha256()
-        with ExitStack() as streams:
-            linked = streams.enter_context(expected.open("rb"))
-            copy = None if same else streams.enter_context(self.public.open("rb"))
-            while chunk := linked.read(1024 * 1024):
-                require(same or copy.read(len(chunk)) == chunk, "public executable bytes differ")
-                digest.update(chunk)
-            require(same or not copy.read(1), "public executable has trailing bytes")
+        digest = verified_digest(expected, self.public, "public executable")
+        require(digest == self.previous["native_sha256"],
+                "stored executable differs from the native candidate, retain this trial for inspection")
         self.check_owner()
         require(self.outputs(self.previous["suffix"], verifying=True, after_cargo=after_cargo)[2] == public,
                 "public output changed during verification")
@@ -299,7 +348,7 @@ class Session:
         return dict(verified=True, generation=self.previous["generation"], same_inode=same,
                     public_bytes=0 if same else size,
                     public_allocated_bytes=0 if same else self.public.stat().st_blocks * 512,
-                    binary_bytes=size, sha256=digest.hexdigest(),
+                    binary_bytes=size, sha256=digest,
                     delta=counters(delta, size, delta["old_bytes"], published=True))
 
 

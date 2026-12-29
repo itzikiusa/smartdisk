@@ -3,12 +3,14 @@ from statistics import median
 import re
 
 import apfs_cost
-from paired_builds import helper, integer, require, seconds
+from paired_builds import check_metrics, helper, integer, require, seconds
 
-NAMES = {"native": "Native APFS", "volume": "Whole build", "units": "Native package",
+NAMES = {"native": "Native APFS", "volume": "Whole build", "units": "Package (Python)",
+         "package": "Package (built-in)",
          "native-final": "Native executable", "compressed-final": "Changed ranges"}
 STAGES = ("cold", "unchanged", "edit", "warm", "restore")
 MOUNT = ("create", "mount", "eject", "verify", "remount", "last_eject", "last_verify")
+PATCH_FIELDS = {"native_peak_bytes", "changed_bytes", "patch_seconds"}
 
 
 def check_schedule(record, names):
@@ -29,7 +31,7 @@ def check_schedule(record, names):
 
 def inventory(row, mode, *, digests=False):
     values = row["inventory"]
-    keys = {"cache", "native"} if mode in ("units", "native-final") else {"cache"}
+    keys = {"cache", "native"} if mode in ("units", "native-final", "package") else {"cache"}
     require(set(values) == keys, "incomplete storage roots")
     for entry in values.values():
         require(integer(entry["files"], 1) and integer(entry["logical_bytes"], 1)
@@ -49,12 +51,14 @@ def case(mode, trial, schedule, build, archives):
     rows = trial["samples"]
     names = [row["phase"] for row in rows]
     mounted = mode != "native"
-    wrapped = mode not in ("native", "volume")
+    wrapped = mode not in ("native", "volume", "package")
     cfg = trial["config"]
-    require(bool(cfg) == mounted and all(not r.get("metrics", {}).get("errors") for r in rows),
+    require(bool(cfg) == mounted and all(not r.get("metrics", {}).get("errors")
+            and not r.get("storage_error") and not r.get("verification_required")
+            and not r.get("cleanup_pending") for r in rows),
             "invalid workflow storage")
     if mounted:
-        require(cfg["engine_build"] == archives[cfg["engine"]] and cfg["engine"] in ("blood", "rust")
+        require(cfg["engine"] in ("blood", "rust") and cfg["engine_build"] == archives[cfg["engine"]]
                 and cfg["codec"] in ("lzbitmap", "lzmesh", "lz4", "lzfse", "lzraven", "raw")
                 and cfg["block_bytes"] in (4096, 8192, 16384, 32768, 65536, 131072)
                 and type(cfg["shared_blocks"]) is bool and build.setdefault("config", cfg) == cfg,
@@ -68,11 +72,26 @@ def case(mode, trial, schedule, build, archives):
     expected += list(MOUNT[5:]) if mounted else []
     require(names == expected, "incomplete workflow trial")
     by_name = {r["phase"]: r for r in rows}
+    init = by_name.get("init", {}).get("seconds")
+    if wrapped:
+        require(seconds(init) and all(seconds(by_name["init"].get(k), zero=True)
+                                      for k in ("user_seconds", "system_seconds")), "invalid launcher setup")
+    if mounted:
+        for phase in ("mount", "built", "edited", "remount"):
+            require(isinstance(by_name[phase].get("metrics"), dict), "missing checkpoint metrics")
+            check_metrics(by_name[phase]["metrics"])
     before = inventory(by_name["readback"], mode, digests=True)
     after = inventory(by_name["reread"], mode, digests=True)
+    restored = by_name["edited"]["inventory"]
     require(before == after and by_name["reread"]["verified"] is True and
-            sum(v[0] for v in before.values()) == by_name["reread"]["files"], "changed output on remount")
+            set(restored) == set(before) and all(v[:2] == (restored[k]["files"], restored[k]["logical_bytes"])
+                                                 for k, v in before.items()) and
+            sum(v[0] for v in before.values()) == by_name["reread"]["files"] and
+            by_name["reread"].get("binary_bytes") == by_name["restore"]["binary_bytes"], "changed output on remount")
     seq = [r for r in rows if r["phase"] in STAGES]
+    # Early command captures predate the scratch counters. Require complete
+    # publications once any counter appears, leaving older peaks unknown.
+    measured_patch = any(PATCH_FIELDS.intersection(r) for r in seq)
     binary = 0
     for index, ((phase, tag, _), row) in enumerate(zip(schedule + [("unchanged", None, None)], seq)):
         fresh = phase in ("unchanged", "warm")
@@ -87,29 +106,46 @@ def case(mode, trial, schedule, build, archives):
             binary = row["binary_bytes"]
             require(row["strip"] in ("symbols", "debuginfo", "none")
                     and build.setdefault("strip", row["strip"]) == row["strip"], "different stripping policy")
-        require(("external_check_s" in row) == (mode == "units")
-                and ("included_check_s" in row) == (mode in ("native-final", "compressed-final")),
+        require(("external_check_s" in row) == (mode in ("units", "package"))
+                and ("included_check_s" in row) == (mode in ("native-final", "compressed-final"))
+                and row.get("builtin_verified", False) is (mode == "package"),
                 "incorrect verification timing")
         if "external_check_s" in row:
             require(seconds(row["external_check_s"]), "invalid comparison duration")
         if wrapped:
-            require(0 < row["cargo_seconds"] <= row["launcher_seconds"] <= row["seconds"]
-                    and 0 <= row.get("included_check_s", 0) <= row["launcher_seconds"] - row["cargo_seconds"],
+            check = row.get("included_check_s", 0)
+            require(seconds(row["cargo_seconds"]) and seconds(row["launcher_seconds"])
+                    and seconds(check, zero=mode == "units")
+                    and row["cargo_seconds"] <= row["launcher_seconds"] <= row["seconds"]
+                    and check <= row["launcher_seconds"] - row["cargo_seconds"],
                     "invalid launcher budget")
+        publishing = measured_patch and mode == "compressed-final" and not fresh
+        require(PATCH_FIELDS.intersection(row) == (PATCH_FIELDS if publishing else set()),
+                "incomplete or misplaced scratch counters")
+        if publishing:
+            require(integer(row["native_peak_bytes"], binary) and integer(row["changed_bytes"])
+                    and row["changed_bytes"] <= binary and (phase != "cold" or row["changed_bytes"] == binary)
+                    and seconds(row["patch_seconds"]) and row["patch_seconds"] <= row["cargo_seconds"],
+                    "invalid scratch counters")
     edits = [r for r in seq if r["phase"] == "edit"]
     warm = [r for r in seq if r["phase"] == "warm"]
     def middle(key):
         return median(r[key] for r in edits)
     result = dict(mode=mode, name=NAMES[mode], built=inventory(by_name["built"], mode),
-                  edited=inventory(by_name["edited"], mode), cold_s=seq[0]["seconds"],
+                  edited=inventory(by_name["edited"], mode), init_s=init,
+                  first_build_s=seq[0]["seconds"], cold_s=seq[0]["seconds"] + (init or 0),
                   edit_s=middle("seconds"), warm_s=median(r["seconds"] for r in warm),
                   after_reopen_s=seq[-1]["seconds"], binary_bytes=middle("binary_bytes"),
                   cpu_s=median(r["user_seconds"] + r["system_seconds"] for r in edits),
                   cargo_s=middle("cargo_seconds") if wrapped else None,
                   overhead_s=median(r["seconds"] - r["cargo_seconds"] - r.get("included_check_s", 0)
                                     for r in edits) if wrapped else None,
-                  external_s=middle("external_check_s") if mode == "units" else None,
+                  external_s=middle("external_check_s") if mode in ("units", "package") else None,
                   included_s=middle("included_check_s") if "included_check_s" in edits[0] else None,
+                  builtin_verified=mode == "package",
+                  native_peak_bytes=max(r["native_peak_bytes"] for r in seq if not r["fresh"]) if measured_patch else None,
+                  changed_bytes=middle("changed_bytes") if measured_patch else None,
+                  patch_s=middle("patch_seconds") if measured_patch else None,
                   helper=helper(edits) if mounted else None)
     return result, edits
 
@@ -119,6 +155,7 @@ def collect(items, project, archives):
     for raw in items:
         require(raw["verified"] is True and raw["schema"] == 1
                 and all(raw[k] == project[k] for k in ("revision", "jobs", "incremental"))
+                and integer(raw["jobs"], 1) and raw["jobs"] <= 4 and type(raw["incremental"]) is bool
                 and integer(raw["edits"], 1) and raw["edits"] <= 20 and raw["edit_mode"] in ("tag", "varied")
                 and type(raw["keep_debug_info"]) is bool and re.fullmatch(r"rustc [\w .()+-]+", raw["rustc"]),
                 "invalid workflow settings")
@@ -126,7 +163,11 @@ def collect(items, project, archives):
         require(modes[0] == "native" and 2 <= len(modes) == len(set(modes))
                 and set(modes) == set(raw["trials"]) <= NAMES.keys(), "invalid workflow modes")
         schedule = check_schedule(raw, modes)
-        info = {k: raw[k] for k in ("edits", "edit_mode", "jobs", "rustc")}
+        info = {k: raw[k] for k in ("edits", "edit_mode", "jobs", "incremental", "rustc")}
+        for key in ("machine", "system"):
+            if key in raw:
+                require(re.fullmatch(r"[\w.-]+", raw[key]), "invalid workflow system metadata")
+                info[key] = raw[key]
         cases = []
         for mode in modes:
             result, samples = case(mode, raw["trials"][mode], schedule, info, archives)
@@ -140,6 +181,8 @@ def collect(items, project, archives):
                 changes = [100 * (b / a - 1) for a, b in zip(reference, times)]
                 result[prefix + "edit_s"] = median(times)
                 result[prefix + "delta_pct"] = median(changes)
+                result[prefix + "changes_pct"] = changes
+                result[prefix + "extra_s"] = median(b - a for a, b in zip(reference, times))
                 result[prefix + "low_pct"] = min(changes)
                 result[prefix + "high_pct"] = max(changes)
                 result[prefix + "within"] = sum(b <= a * 1.05 for a, b in zip(reference, times))
@@ -152,39 +195,55 @@ def markdown(data):
     if not data.get("commands"):
         return
     yield "## Time from launching the command until it returns\n"
-    yield ("Each command includes startup and all automatic verification. The last column counts the whole "
-           "compressed store plus any native package or executable after restoring the source. "
-           "These runs omit the later test build. Each held a separate target and private registry.\n")
-    for group in data["commands"]:
+    yield ("Command time includes startup and automatic checks. First use adds any one-time launcher "
+           "initialization to the first build. Mounting and preparing the source are separate. "
+           "The gain compares retained host space after restoring the source, before building tests. "
+           "Each placement had a separate target and private registry.\n")
+    for index, group in enumerate(data["commands"], 1):
         cfg = group["config"]
-        yield (f'**{cfg["engine"].capitalize()} · {cfg["codec"].upper()} {cfg["block_bytes"]//1024} KiB** '
+        yield (f'**Trial {index} · {cfg["engine"].capitalize()} · {cfg["codec"].upper()} {cfg["block_bytes"]//1024} KiB '
+               f'· dedup {"on" if cfg["shared_blocks"] else "off"}** '
                f'with {group["rustc"].split()[1]}, {group["edits"]} {group["edit_mode"]} edits, '
-               f'{group["jobs"]} jobs and strip mode {group["strip"]}.\n')
-        yield "| Placement | Clean | Edit | vs native | Within 5% | Unchanged | Edit + optional check | Cache + native GB | Gain |"
+               f'{group["jobs"]} jobs, incremental {"on" if group["incremental"] else "off"} '
+               f'and strip mode {group["strip"]}.\n')
+        yield "| Placement | First use | Edit | vs native | Within 5% | Unchanged | Edit + optional check | Store + native GB | Gain |"
         yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         for c in group["cases"]:
             count = "—" if c["mode"] == "native" else f'{c["within"]}/{group["edits"]}'
             s = c["edited"]
+            native = s["host_bytes"] if c["mode"] == "native" else s["native_bytes"]
             yield (f'| {c["name"]} | {c["cold_s"]:.1f} s | {c["edit_s"]:.3f} s | {c["delta_pct"]:+.1f}% '
                    f'| {count} | {c["warm_s"]:.3f} s | {c["checked_edit_s"]:.3f} s | '
-                   f'{s["cache_bytes"]/1e9:.2f} + {s["native_bytes"]/1e9:.2f} | {c["ratio"]:.2f}× |')
+                   f'{(s["host_bytes"] - native)/1e9:.2f} + {native/1e9:.2f} | {c["ratio"]:.2f}× |')
         yield ""
-        yield "| Placement | Observed change range | Cargo | Automatic check | Other launcher time | Command CPU | Helper CPU | Helper peak RSS |"
-        yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        yield "| Placement | Launcher init | First command | Edit change range | Cargo | Automatic check | Other launcher time | Command CPU | Helper CPU | Helper peak RSS |"
+        yield "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
         def seconds_cell(n):
             return f"{n:.3f} s" if n is not None else "—"
         for c in group["cases"]:
             h = c["helper"]
             bounds = "—" if c["mode"] == "native" else f'{c["low_pct"]:+.1f}% to {c["high_pct"]:+.1f}%'
             peak = f'{h["peak_rss_bytes"]/2**20:.1f} MiB' if h else "—"
-            yield (f'| {c["name"]} | {bounds} | {seconds_cell(c["cargo_s"])} | {seconds_cell(c["included_s"])} '
+            automatic = "Included" if c["builtin_verified"] else seconds_cell(c["included_s"])
+            yield (f'| {c["name"]} | {seconds_cell(c["init_s"])} | {seconds_cell(c["first_build_s"])} '
+                   f'| {bounds} | {seconds_cell(c["cargo_s"])} | {automatic} '
                    f'| {seconds_cell(c["overhead_s"])} | {seconds_cell(c["cpu_s"])} '
                    f'| {seconds_cell(h["cpu_s"] if h else None)} | {peak} |')
         yield ""
-    yield ("The range covers the fastest and slowest relative changes for matched commands. Cargo and "
-           "launcher costs are timed separately only for managed placements. Command CPU includes children. "
-           "Helper counters include the closing checkpoint. Peak RSS is a process high-water mark.\n")
-    yield ("Native package leaves the selected package and final target on native storage. Its optional "
-           "verification compares both executable copies after each command. All runs execute the expected "
-           "binary, compare inventories after remount or native reopen, then require a fresh Cargo hit. "
-           "These independent benchmark checks are outside the command.\n")
+        for c in group["cases"]:
+            if c["mode"] != "compressed-final":
+                continue
+            if c["native_peak_bytes"] is None:
+                yield ("Changed ranges used temporary native space. This capture lacks scratch and patch measurements.\n")
+            else:
+                yield (f'Changed ranges staged a sampled peak of {c["native_peak_bytes"]/1e9:.2f} GB of native '
+                       f'files by logical size across all builds. Median edit writes to the clone were '
+                       f'{c["changed_bytes"]/1e6:.2f} MB. The median patch took {c["patch_s"]:.3f} s within Cargo.\n')
+    yield ("Percentages compare matched edits. The range covers the smallest and largest changes. "
+           "Command CPU includes children. Helper counters also cover independent probes through the closing "
+           "checkpoint. Peak RSS covers the helper lifetime through the edits.\n")
+    yield ("Both package modes retain the target and selected package on native storage. The built-in command "
+           "checks output identities and verifies APFS clone identity or byte equality before returning. "
+           "The optional edit check adds a direct byte comparison for the built-in mode or a separate Python "
+           "launcher invocation with a digest and comparison. Resource measurements stay fixed. "
+           "All runs execute the expected binary, compare inventories after reopening and require a fresh Cargo hit.\n")

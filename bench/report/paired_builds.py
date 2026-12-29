@@ -10,7 +10,7 @@ ORDINARY, SPLIT, DELTA = "ordinary", "native-binary", "delta-link"
 LINKS = ("cold", "edit", "restore", "reopen-edit", "reopen-restore")
 COMMANDS = ("cold", "unchanged", "edit", "warm", "restore", "core-tests")
 PATCH = ("bytes", "old_bytes", "changed_bytes", "block_bytes", "write_calls", "stage_ns", "patch_ns",
-         "publish_ns", "clone_ns", "compare_ns", "copy_ns", "verify_ns", "sync_ns")
+         "publish_ns", "clone_ns", "compare_ns", "copy_ns", "verify_ns", "sync_ns", "post_sync_verify_ns")
 PEAK = ("native_peak_bytes", "native_peak_allocated_bytes", "native_final_bytes")
 TIMERS = ("read_ns", "write_ns", "commit_ns", "save_ns", "fetch_ns", "write_fetch_ns",
           "encode_ns", "checkpoint_ns", "write_commit_ns")
@@ -130,6 +130,7 @@ def publication(trial, rows):
     for row in links:
         d = row["delta"]
         require(all(integer(d[k]) for k in PATCH + PEAK) and d["verified"] is True and d["block_bytes"] > 0
+                and d["post_sync_verify_ns"] > 0
                 and d["cloned"] is bool(previous) and d["old_bytes"] == previous
                 and d["bytes"] == row.get("binary_bytes", d["bytes"]) > 0
                 and d["changed_bytes"] <= d["bytes"] and (previous or d["changed_bytes"] == d["bytes"])
@@ -352,6 +353,13 @@ def markdown(data):
                          f'{change} | {count} | {c["checked_warm_s"]:.3f} s | '
                          f'{cost["host_bytes"] / 1e9:.2f} | {cost["ratio"]:.2f}× |')
         lines.append("")
+        for c in run["cases"]:
+            if c["delta"]:
+                d = c["delta"]
+                lines.extend([f'`{c["label"]}` changed a median {d["changed_fraction"]:.2%} of the binary. '
+                              f'Patching took {d["patch_ns"]/1e9:.3f} s and the additional comparison against '
+                              f'the native file after sync took {d["post_sync_verify_ns"]/1e9:.3f} s. '
+                              'Both times are included in Cargo.', ""])
     return lines + ["The 5% comparison adds the launcher's separate output verification to each Cargo time. "
                     "It excludes starting the launcher, mount checks, benchmark probes, checkpoints and whole-tree "
                     "readback. Split keeps the binary on APFS. Delta uses temporary "

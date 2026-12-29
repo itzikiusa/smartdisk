@@ -203,7 +203,11 @@ class TrialTests(unittest.TestCase):
                     verification_required=False, cleanup_pending=False, physical_bytes=100, used_bytes=200,
                     metrics=dict(**counters(len(self.events)), private_path=str(store)))
 
-    def compile(self, cmd, *, cwd, env, stdout, **kwargs):
+    def compile(self, cmd, *, cwd=None, env=None, stdout, **kwargs):
+        if cmd[0] == "/usr/bin/codesign":
+            self.assertEqual(cmd[1:3], ["--verify", "--strict"])
+            self.assertTrue(cmd[3].is_file())
+            return
         self.assertIn("--offline", cmd)
         self.assertIn("--locked", cmd)
         self.assertEqual(env["CARGO_INCREMENTAL"], "1")

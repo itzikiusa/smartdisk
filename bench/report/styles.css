@@ -63,7 +63,7 @@ select, input {
   background-color: var(--surface); min-width: 0; width: 100%;
 }
 select { cursor: pointer }
-#summary, #paired-answer {
+#summary, #paired-answer, #workflow-answer {
   font-size: clamp(19px, 2vw, 23px); font-weight: 520; line-height: 1.4;
   margin: 4px 0 22px; max-width: 74ch; letter-spacing: -0.02em; text-wrap: pretty;
 }
@@ -71,7 +71,25 @@ select { cursor: pointer }
 .pair h2 { margin-bottom: 14px }
 #speed > h2:not(:first-child) { margin-top: 40px }
 #speed td, #speed th { overflow-wrap: anywhere }
-#speed #paired-times .win { background-color: var(--faint) }
+#speed .win { background-color: var(--tint) }
+.edit-plot {
+  display: grid; grid-template-columns: 170px 1fr 87px; align-items: center;
+  gap: 10px 20px; font-weight: 590; font-size: 14px;
+}
+.edit-plot > strong { text-align: right }
+.edit-scale { display: flex; justify-content: space-between; font-size: 13px; font-weight: 450; color: var(--mute) }
+.edit-range {
+  position: relative; height: 40px;
+  background: linear-gradient(to right, var(--tint) var(--limit), var(--faint) var(--limit));
+}
+.edit-range::before, .edit-range::after {
+  position: absolute; content: ""; left: var(--zero); height: 100%; border-left: 1px solid var(--native);
+}
+.edit-range::after { left: var(--limit); border-left: 1px dashed var(--blood) }
+.edit-point {
+  position: absolute; border-radius: 50%; width: 10px; height: 10px; z-index: 1;
+  transform: translate(-50%, -50%); background: currentColor; border: 1px solid var(--surface);
+}
 #speed .controls label { flex: 1 1 180px }
 #speed .controls label:first-child { flex: 3 1 320px }
 #speed .controls label:only-child { flex-basis: 100% }
@@ -130,6 +148,8 @@ footer { margin-top: 48px; padding: 20px 0 36px; border-top: 1px solid var(--rul
   dd { flex-basis: 85px; font-size: 18px }
 }
 @media (max-width: 520px) {
+  .edit-plot { grid-template-columns: 80px 1fr 57px; font-size: 12px; gap: 8px }
+  .edit-scale { font-size: 12px }
   nav { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px }
   nav button { text-align: left }
   .machine { flex-basis: 100%; font-size: 13px }

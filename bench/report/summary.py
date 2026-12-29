@@ -261,7 +261,8 @@ def structure(data):
     yield from table(["Engine", "Functions", "Decisions", "Median per function", "Most decisions",
                       "Longest function", "Max line characters"], rows)
     yield (f'Both variants share {shared["Swift"]:,} Swift lines and {shared["C"]:,} C and header lines under '
-           '`Sources/`. Both export four operations to the common host and import eight functions. '
+           f'`Sources/`. Both export {tools["rust"]["exports"]} operations to the common host and '
+           f'import {tools["rust"]["imports"]} functions. '
            '[Rust](../Rust/src/lib.rs) consolidates read and write dispatch, including extra validation of '
            'address ranges, alignment and aliasing before constructing slices. [Blood](../Blood/blocks.blood) '
            'takes slices from the native caller and splits its read and write loops. It relies on that '
@@ -324,6 +325,12 @@ def files_and_checks(data):
            'minutes, including the per-set checks and remount.\n')
     t = data["tests"]
     yield "## Data integrity\n"
+    if "codec_rejections" in t:
+        yield (f'A [failed test build](INTEGRITY.md) exposed an LZMesh encoding that could not be decoded. '
+               f'Both engines now store the original bytes on a failed compression check. Replaying the '
+               f'problem block with and without sharing produced {t["codec_rejections"]:,} rejected encodings. '
+               f'All expected bytes matched across {t["replay_mounts"]} mounts, {t["replay_partial_writes"]} '
+               'one-byte updates and handoffs in both directions.\n')
     yield (f'The command tests include {t["rule_builds"]} compiler runs with folder overrides and '
            f'{t["rule_choices"]} volume selection checks. These include native exclusions, mismatched settings, '
            'ejected volumes and ambiguous destinations.\n')
@@ -339,6 +346,10 @@ def files_and_checks(data):
            f'random steps and {t["crashes"]:,} controlled storage-worker terminations.')
     yield (f'- The common engine interface passed {t["abi_edits"]:,} randomized writes, '
            f'{t["decoder_errors"]:,} injected decoder errors and {t["digest_errors"]:,} digest alterations.')
+    if "fallback_configs" in t:
+        yield (f'- The [fallback tests](../bench/recovery/fallback.c) reopened and checked data '
+               f'{t["fallback_reopens"]:,} times in {t["fallback_configs"]} combinations of engine, '
+               'codec and sharing policy, including rollback when storing the original block failed.')
     yield (f'- [File tests](../bench/integrity/FILES.md) included {t["mutations"]:,} mounted operations, '
            f'{t["tree_checks"]:,} tree checks and {t["sparse_windows"]:,} window comparisons in 180 GB sparse '
            'files. These sparse files test 64-bit addressing with only a few populated blocks.')
@@ -351,6 +362,9 @@ def files_and_checks(data):
     yield (f'- [Cargo placement checks](../bench/cargo_edits/) ran {t["cargo_launches"]} additional commands. '
            f'The previous executable still ran after each of {t["cargo_failures"]} deliberate compile failures. '
            'The next edit, remount and another edit all succeeded.\n')
+    if t["package_commands"]:
+        yield (f'  The built-in package launcher handled {t["package_commands"]} of those commands and rejected '
+               f'{t["package_refusals"]} additional attempts with conflicting settings or changed paths.\n')
     yield ("**Use disposable caches and keep backups elsewhere.** The test groups overlap. Passing them does "
            "not certify power-loss safety, kernel crashes, forced termination of a live mount helper or a "
            "missing journal. An older consistent database can pass verification even when its newest "

@@ -51,15 +51,24 @@ class SplitTests(unittest.TestCase):
 
     def test_cargo_and_wrapper_times_stay_separate(self):
         self.trial.wrapper.side_effect = [linked(1), linked(2), linked(2)]
-        with patch.object(optional.Build, "build"):
-            for phase in ("cold", "edit", "warm"):
-                row = dict(phase=phase, seconds=2.5)
-                self.trial.samples.append(row)
-                self.trial.build(phase)
-                self.assertEqual(row["seconds"], 2.5)
-                self.assertEqual(row["wrapper_verify_seconds"], .25)
-                self.assertFalse(row["same_inode"])
+        self.trial.tool = None
+        self.trial.binary.parent.mkdir(parents=True)
+        self.trial.binary.write_bytes(b"example")
+        self.execute.return_value = b""
+        for phase in ("cold", "edit", "warm"):
+            self.trial.build(phase)
+            row = self.trial.samples[-1]
+            self.assertEqual(row["seconds"], .25)
+            self.assertEqual(row["wrapper_verify_seconds"], .25)
+            self.assertFalse(row["same_inode"])
         self.assertEqual([r["generation"] for r in self.trial.samples], [1, 2, 2])
+
+    def test_bad_generation_prevents_execution(self):
+        self.trial.tool = None
+        self.trial.wrapper.return_value = linked(2)
+        with self.assertRaises(VerificationError):
+            self.trial.build("cold")
+        self.execute.assert_not_called()
 
     def test_reopen_requires_reuse_and_probes_before_and_after_cargo(self):
         self.trial.previous = json.loads(linked(3))

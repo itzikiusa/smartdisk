@@ -18,35 +18,94 @@ function renderBuildSpeed(report) {
   }
 
   if (report.commands?.length) {
-    const runs = report.commands.map(g => ({...g, label:[
-      names[g.config.engine], g.config.codec.toUpperCase(), g.config.block_bytes / 1024 + ' KiB',
-      g.rustc.split(' ')[1], g.edit_mode + ' edits', 'strip ' + g.strip
+    // Match the runner's inclusive 1.05 ratio at the floating-point boundary.
+    const withinBudget = value => value <= 100 * (1.05 - 1);
+    function matchedEdits(group, clock) {
+      const rows = group.cases.slice(1);
+      const target = Number(val('workflow-goal'));
+      const met = rows.filter(c => withinBudget(c[clock + 'delta_pct']) && c.ratio > 1 && c.ratio >= target);
+      const answer = el('workflow-answer');
+      if (met.length) {
+        const top = met.reduce((a, b) => a.ratio >= b.ratio ? a : b);
+        answer.textContent = top.name + ' achieved ' + ratio(top.ratio) + ' at ' +
+          pct(top[clock + 'delta_pct']) + ' median time change. ' +
+          top[clock + 'within'] + ' of ' + group.edits + ' edits met the 5% budget.';
+      } else {
+        answer.textContent = 'No placement in this trial met both targets. ' +
+          'The fastest median time change was ' + pct(Math.min(...rows.map(c => c[clock + 'delta_pct']))) + '.';
+      }
+      const values = rows.flatMap(c => c[clock + 'changes_pct']);
+      const lo = Math.floor((Math.min(-5, ...values) - 2) / 5) * 5;
+      const hi = Math.ceil((Math.max(10, ...values) + 2) / 5) * 5;
+      const position = x => 100 * (x - lo) / (hi - lo) + '%';
+      const plot = node('div', undefined, 'edit-plot');
+      plot.style.setProperty('--zero', position(0));
+      plot.style.setProperty('--limit', position(5));
+      const scale = node('div', undefined, 'edit-scale');
+      scale.append(node('span', pct(lo, 0)), node('span', pct(hi, 0)));
+      plot.append(node('span', 'Change'), scale, node('strong', 'Median'));
+      for (const c of rows) {
+        const bar = node('div', undefined, 'edit-range');
+        bar.setAttribute('aria-hidden', 'true');
+        c[clock + 'changes_pct'].forEach((value, i) => {
+          const dot = node('span', undefined, 'edit-point ' + (withinBudget(value) ? 'good' : 'cost'));
+          dot.title = 'Edit ' + (i + 1) + ' · ' + pct(value);
+          dot.style.left = position(value);
+          dot.style.top = (20 + 60 * i / Math.max(1, group.edits - 1)) + '%';
+          bar.append(dot);
+        });
+        plot.append(node('span', c.name), bar, node('strong', pct(c[clock + 'delta_pct'])));
+      }
+      el('workflow-plot').replaceChildren(plot);
+      table('workflow-samples', ['Edit', ...rows.map(c => c.name)], Array.from({length:group.edits}, (_, i) =>
+        [String(i + 1), ...rows.map(c => pct(c[clock + 'changes_pct'][i]))]));
+      for (const [i, tr] of Array.from(el('workflow-times').querySelectorAll('tbody tr')).entries()) {
+        if (met.includes(group.cases[i])) tr.classList.add('win');
+      }
+    }
+    const runs = report.commands.map((g, i) => ({...g, label:[
+      'Trial ' + (i + 1), names[g.config.engine], g.config.codec.toUpperCase(), g.config.block_bytes / 1024 + ' KiB',
+      'dedup ' + (g.config.shared_blocks ? 'on' : 'off'), g.rustc.split(' ')[1],
+      g.edit_mode + ' edits', 'strip ' + g.strip
     ].join(' · ')}));
     function workflow() {
       const group = runs[val('workflow-trial')];
       const clock = val('workflow-clock');
-      table('workflow-times', ['Placement','Clean','After edit','vs native','Within 5%','Unchanged','Host','Gain'],
+      table('workflow-times', ['Placement','First use','After edit','vs native','Within 5%','Unchanged','Host retained','Gain'],
         group.cases.map(c => [c.name, fromSeconds(c.cold_s), fromSeconds(c[clock + 'edit_s']),
           c.mode === 'native' ? '—' : pct(c[clock + 'delta_pct']),
           c.mode === 'native' ? '—' : c[clock + 'within'] + '/' + group.edits,
           fromSeconds(c.warm_s), amount(c.edited.host_bytes), ratio(c.ratio)]));
-      table('workflow-cost', ['Placement','Command CPU','Helper CPU','Helper peak','Helper writes','Native part','Extra check'],
+      matchedEdits(group, clock);
+      table('workflow-cost', ['Placement','Command CPU','Helper CPU','Helper peak RSS','Helper writes','Native retained','Extra check'],
         group.cases.map(c => [c.name, fromSeconds(c.cpu_s), c.helper ? fromSeconds(c.helper.cpu_s) : '—',
           c.helper ? ram(c.helper.peak_rss_bytes) : '—', c.helper ? amount(c.helper.written_bytes) : '—',
           c.mode === 'native' ? amount(c.edited.host_bytes) : amount(c.edited.native_bytes),
           c.external_s == null ? '—' : fromSeconds(c.external_s)]));
       const asSeconds = value => value == null ? '—' : fromSeconds(value);
-      table('workflow-breakdown', ['Placement','Change range','Cargo','Automatic check','Other launcher time','After reopen'],
-        group.cases.map(c => [c.name, c.mode === 'native' ? '—' :
+      table('workflow-breakdown', ['Placement','Launcher init','First command','Edit change range','Cargo','Automatic check','Other launcher time','After reopen'],
+        group.cases.map(c => [c.name, asSeconds(c.init_s), fromSeconds(c.first_build_s), c.mode === 'native' ? '—' :
           pct(c[clock + 'low_pct']) + ' to ' + pct(c[clock + 'high_pct']),
-          asSeconds(c.cargo_s), asSeconds(c.included_s), asSeconds(c.overhead_s), fromSeconds(c.after_reopen_s)]));
+          asSeconds(c.cargo_s), c.builtin_verified ? 'Included' : asSeconds(c.included_s),
+          asSeconds(c.overhead_s), fromSeconds(c.after_reopen_s)]));
+      const staged = group.cases.find(c => c.mode === 'compressed-final');
+      const scratch = el('workflow-staging');
+      scratch.hidden = !staged;
+      scratch.textContent = !staged ? '' : staged.native_peak_bytes == null ?
+        'Changed ranges used temporary native space. This trial lacks scratch and patch measurements.' :
+        'Changed ranges staged a sampled peak of ' + amount(staged.native_peak_bytes) +
+        ' of native files by logical size across all builds. Median edit writes to the clone were ' +
+        amount(staged.changed_bytes) + '. The median patch took ' + fromSeconds(staged.patch_s) + ' within Cargo.';
+      const hasOptionalCheck = group.cases.some(c => c.external_s != null);
       el('workflow-note').textContent = group.edits + ' interleaved edits with ' + group.jobs +
-        ' jobs. Timers include startup and all automatic checks. ' +
-        (clock ? 'The edited build also includes the optional native package check. ' :
-          'The optional native package check is separate. ') +
-        'Percentages compare matched edits. The harness ran each executable and checked the output trees after reopening.';
+        ' jobs and incremental builds ' + (group.incremental ? 'on' : 'off') +
+        '. First use includes launcher initialization and the first build. All command times include automatic checks. ' +
+        (hasOptionalCheck ? (clock ? 'Only the edit comparison adds the independent package check. ' :
+          'The independent package check is separate. ') : 'This trial has no optional package check. ') +
+        'Percentages compare matched edits. Host space is measured after restoring the source, before tests.';
     }
     el('workflow-clock').addEventListener('change', workflow);
+    el('workflow-goal').addEventListener('change', workflow);
     selectRun('workflow-trial', runs, 'label', workflow);
   } else el('workflow').remove();
 
@@ -81,9 +140,10 @@ function renderBuildSpeed(report) {
         c.wrapper_verify_s == null ? '—' : fromSeconds(c.wrapper_verify_s)]));
     const updates = cases.filter(c => c.delta);
     if (updates.length) {
-      table('paired-transfer', ['Setup','Binary','Patched bytes','Patch time','Peak temp','Temp left'],
+      table('paired-transfer', ['Setup','Binary','Patched bytes','Patch time','Check after sync','Peak temp','Temp left'],
         updates.map(c => [display(c), amount(c.binary_bytes), amount(c.delta.changed_bytes),
-          duration(c.delta.patch_ns / 1e6), amount(c.delta.native_peak_allocated_bytes),
+          duration(c.delta.patch_ns / 1e6), duration(c.delta.post_sync_verify_ns / 1e6),
+          amount(c.delta.native_peak_allocated_bytes),
           amount(c.delta.native_final_bytes)]));
     } else el('paired-transfer').replaceChildren();
   }

@@ -1,6 +1,7 @@
 """Convert verified JSON artifacts into a small, self-contained comparison."""
 import gzip
 import json
+import re
 from itertools import permutations, product
 from math import isfinite
 from pathlib import Path
@@ -162,6 +163,27 @@ def projects(runs):
     return report
 
 
+def package_launches(report):
+    expected = {"release", "jobs", "config", "target-dir", "CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR",
+                "RUSTC_WRAPPER", "RUSTFLAGS", "RUSTC", "busy", "existing", "checkout", "in-volume",
+                "changed-home", "changed-incremental", "sibling", "redirected", "missing-marker",
+                "wrong-token", "redirected-public", "CARGO_BUILD_RUSTFLAGS", "CARGO_PROFILE_DEV_DEBUG",
+                "redirected-dep-info", "changed-unit"}
+    require(report["verified"] is True and report["automatic_builds"] == 2
+            and set(report["rejections"]) == expected and len(report["rejections"]) == len(expected)
+            and len(report["rows"]) == 9, "incomplete direct package checks")
+    identities = {}
+    for i, (row, generation) in enumerate(zip(report["rows"], (1, 1, 2, 2, 3, 3, 3, 4, 4))):
+        output = row["binary_bytes"], row["sha256"]
+        require(row["verified"] is True and row["status"] == (101 if i == 3 else 0)
+                and row["routed"] is (i > 5) and row["fresh"] is (None if i == 3 else i in (1, 5, 6, 8))
+                and 0 < row["wall_seconds"] < float("inf") and row["binary_bytes"] > 0
+                and re.fullmatch("[0-9a-f]{64}", row["sha256"]) and identities.setdefault(generation, output) == output,
+                "incorrect direct package generation or status")
+    require(len(set(identities.values())) == 4, "stale direct package output")
+    return len(report["rows"]) + report["automatic_builds"], len(expected)
+
+
 def cargo_launches(record, engine):
     """The compiler fails once per placement. The last working output must still run."""
     version = record["cargo"].split()[:2]
@@ -196,18 +218,51 @@ def cargo_launches(record, engine):
     return len(modes) * len(sequence), len(modes)
 
 
+def codec_replay(report, archives):
+    require(report["verified"] is True and report["expected_fallback"] is True,
+            "the mounted replay must reproduce the rejected encoding")
+    seen = set()
+    rejected = 0
+    for case in report["cases"]:
+        sessions = case["sessions"]
+        require(len(sessions) == 3 and type(case["shared"]) is bool and
+                case["bytes"] == 128 * (131072 + 4096) and case["partial_writes"] == 128,
+                "incomplete codec replay")
+        first, second, last = (s["engine"] for s in sessions)
+        require(first == last and {first, second} == set(ENGINES), "invalid codec replay handoff")
+        require(all(s["engine_build"] == archives[s["engine"]] and
+                    type(s["fallbacks"]) is int and s["fallbacks"] >= 0 for s in sessions)
+                and sessions[0]["fallbacks"] > 0, "missing codec fallback or mismatched engine")
+        rejected += sum(s["fallbacks"] for s in sessions)
+        seen.add((first, case["shared"]))
+    require(len(report["cases"]) == 4 and seen == set(product(ENGINES, (False, True))),
+            "missing or repeated codec replay configuration")
+    return dict(codec_rejections=rejected, replay_mounts=3 * len(seen),
+                replay_partial_writes=sum(c["partial_writes"] for c in report["cases"]))
+
+
 def correctness(checks):
     totals = {}
     for label in ("crashes", "random_steps", "bytes_compared", "invalid_calls", "reopens"):
         totals[label] = sum(checks[e]["faults"][label] for e in ENGINES)
     totals.update(io=0, io_crash=0, lifecycles=0, mutations=0, tree_checks=0, client_kills=0,
                   db_checks=0, exports=0, abi_edits=0, decoder_errors=0, digest_errors=0, commands=0,
-                  sparse_windows=0, rule_builds=0, rule_choices=0, cargo_launches=0, cargo_failures=0)
+                  sparse_windows=0, rule_builds=0, rule_choices=0, cargo_launches=0, cargo_failures=0,
+                  package_commands=0, package_refusals=0)
     for e in ENGINES:
         sample = checks[e]
         launches, failures = cargo_launches(sample["cargo-edits"], e)
         totals["cargo_launches"] += launches
         totals["cargo_failures"] += failures
+        direct = sample["cargo-edits"]["direct"]
+        require(bool(direct) == (sample["cargo-edits"]["cargo"].split()[1] == "1.100.0"),
+                "incorrect direct package toolchain")
+        if direct:
+            commands, refusals = package_launches(direct)
+            totals["package_commands"] += commands
+            totals["package_refusals"] += refusals
+            totals["cargo_failures"] += 1
+            totals["cargo_launches"] += commands
         require(sample["rule_copy"] == dict(verified=True, policies=2, selected=3), "failed rule copy")
         require(sample["io"]["engine"] == e and sample["life"]["count"] == len(sample["life"]["passed"])
                 and sample["life"]["count"] > 0, "mislabeled or missing test evidence")
@@ -234,6 +289,12 @@ def correctness(checks):
         for k, v in sample["abi"].items():
             totals[k] += v
     require(checks["interop"]["verified"], "failed engine handoff")
+    if any("fallback" in checks[e] for e in ENGINES):
+        probe = checks["rust"]["fallback"]
+        n = probe["fallback_configs"]
+        require(probe == checks["blood"]["fallback"] and n in range(2, 11, 2)
+                and probe["fallback_reopens"] == 13 * n, "inconsistent fallback results")
+        totals.update(fallback_configs=2 * n, fallback_reopens=2 * probe["fallback_reopens"])
     require(checks["ejection"]["verified"] and not checks["ejection"]["mounted"], "failed simulated eject")
     totals["simulated_ejects"] = len(checks["ejection"]["cases"])
     counts = checks["interop"]["counts"]
@@ -495,6 +556,8 @@ def collect(folder):
                 for test in ("large", "commands", "cargo-edits")),
             "mounted test build mismatch")
     result["tests"] = correctness(suite)
+    if "replay" in suite:
+        result["tests"].update(codec_replay(suite["replay"], archives))
     trials = read(folder, "project.json")
     for trial in trials:
         config = trial["config"]

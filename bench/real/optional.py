@@ -49,11 +49,8 @@ class NativeBinary(Build):
         return dict(generation=actual["generation"], same_inode=actual["same_inode"],
                     wrapper_verify_seconds=seconds)
 
-    def build(self, name, tag=None, tests=False):
-        super().build(name, tag, tests)
-        measured = self.samples[-1]
-        require(measured["phase"] == name, "timing missing")
-        measured.update(self.verify_link(linked=name in ("cold", "edit", "restore")))
+    def verify_output(self, name):
+        return self.verify_link(linked=name in ("cold", "edit", "restore"))
 
     def cargo_probe(self, *, fresh, locked=True, error=None):
         """Ask Cargo whether the binary was reused. Keep its paths and diagnostics private."""

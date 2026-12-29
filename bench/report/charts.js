@@ -237,7 +237,8 @@ function tools() {
   }));
   el('branch-method').textContent = 'The apps also share ' + count(data.shared.Swift) + ' Swift and ' +
     count(data.shared.C) + ' C and header lines. Rust concentrates reads, writes and error propagation in transfer. ' +
-    'Blood uses separate read and write loops. Both import eight functions and expose four operations to C. ' +
+    'Blood uses separate read and write loops. Both import ' + count(data.tools.rust.imports) +
+    ' functions and expose ' + count(data.tools.rust.exports) + ' operations to C. ' +
     'Decision counts describe control flow. They cannot predict defects or development time.';
   table('functions',['Function','Lines','Decisions','Conditions','Loops','Match choices','Short circuits','? and let … else'],
     engines.flatMap(e => Object.entries(data.tools[e].breakdown).map(([fn,f]) =>
@@ -287,6 +288,8 @@ function safety() {
     rule_choices:'routing checks including native exclusions, offline and ambiguous destinations',
     cargo_launches:'additional Cargo commands across placement modes, including edits after remount',
     cargo_failures:'deliberate compiler failures that preserved a runnable previous version',
+    package_commands:'build commands through the compiled package launcher',
+    package_refusals:'unsafe or conflicting package launches rejected',
     client_kills:'SQLite clients interrupted in WAL and rollback-journal modes',
     db_checks:'database integrity checks during client recovery',
     handoffs:'volume handoffs between Blood and Rust', exports:'recovery exports opened independently',
@@ -294,6 +297,15 @@ function safety() {
     abi_edits:'randomized writes through the engine interface', decoder_errors:'injected decoder errors',
     digest_errors:'checksum tamper cases'
   };
+  if (data.tests.fallback_configs) {
+    metrics.fallback_configs = 'engine, codec and sharing combinations with injected compression failures';
+    metrics.fallback_reopens = 'close and reopen checks of the resulting data';
+  }
+  if (data.tests.codec_rejections) {
+    metrics.codec_rejections = 'rejected encodings replaced with verified original bytes in the LZMesh replay';
+    metrics.replay_mounts = 'mounts of the replay volumes across Rust and Blood';
+    metrics.replay_partial_writes = 'one-byte updates checked in the replay after remount';
+  }
   const dl = node('dl');
   Object.entries(metrics).forEach(([key,text]) => {
     const group = node('div');
