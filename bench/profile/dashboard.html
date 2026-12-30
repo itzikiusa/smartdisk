@@ -153,7 +153,7 @@ main details.more[open]>summary{border-bottom:none}
 <section><h3>Use only rebuildable data while testing</h3><p class="warn">No test proves zero data loss. Preserve independent backups. Power loss, a missing journal and a killed live helper remain risks.</p>
 <p>One experimental LZMesh build contained 195 stale pages. Stored checksums passed, but the executable signature failed. The corrected engines verify new encodings and fall back to the original bytes if decoding differs. All 512 one-byte edits in the replay matched after 12 mounts.</p>
 <ul><li>576 simulated crashes and 13,122 I/O fault cases</li><li>12,288 file operations, 400 interrupted SQLite clients and 120 engine handoffs</li><li>All 45 retained-checkout builds verified on readback, with 314,835 files per setup</li></ul>
-<p class="note">Counts describe different tests and can overlap. The tested apps use local ad hoc signatures. The build could not access a valid Apple Developer ID Application signing identity on this Mac. These packages have no Apple notarization.</p></section>
+<p class="note">Counts describe different tests and can overlap. The benchmarks used locally built apps with ad hoc signatures. See the release notes for the Developer ID and notarization status of the downloadable apps.</p></section>
 <div id="safety-results"></div>
 </main><footer id="foot"></footer>
 <script type="application/json" id="measurements">{{DATA}}</script>

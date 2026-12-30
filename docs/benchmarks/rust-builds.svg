@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="545" viewBox="0 0 720 436" role="img" aria-labelledby="title desc">
+<title id="title">Disk use and build time</title>
+<desc id="desc">Native APFS used 10.42 GB and took 109.54 seconds. Rust · LZMesh used 4.52 GB and took 101.30 seconds. Blood · LZMesh used 4.52 GB and took 99.18 seconds. Rust · LZBitmap used 5.05 GB and took 97.74 seconds. Blood · LZBitmap used 5.05 GB and took 101.21 seconds.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+@media (max-width:550px){text{font-size:21px}text[font-size="27"]{font-size:30px}text[font-size="15"]{font-size:18px}}
+@media (prefers-color-scheme:dark){
+.paper{fill:#121b25}
+.line{fill:#344353}
+.ink{fill:#f4f7fb}
+.muted{fill:#b1c2d2}
+.native{fill:#a9bed2}
+.rust{fill:#60dfc1}
+.blood{fill:#91baff}
+.over{fill:#ffb586}
+.shade{fill:#30221e}
+.track{fill:#304153}
+}
+</style>
+<rect x="0" y="0" width="720.000" height="436" rx="16" class="line" fill="#dce3ea"/>
+<rect x="1" y="1" width="718.000" height="434" rx="15" class="paper" fill="#ffffff"/>
+<text x="26" y="41" font-size="27" font-weight="700" text-anchor="start" class="ink" fill="#15283c">Disk use and build time</text>
+<text x="26" y="70" font-size="18" font-weight="400" text-anchor="start" class="muted" fill="#506478">10 Rust edits and 10 unchanged builds. Cold build excluded.</text>
+<text x="26" y="111" font-size="16" font-weight="600" text-anchor="start" class="muted" fill="#506478">Setup</text>
+<text x="222" y="111" font-size="16" font-weight="600" text-anchor="start" class="muted" fill="#506478">Host disk</text>
+<text x="428" y="111" font-size="16" font-weight="600" text-anchor="end" class="muted" fill="#506478">Gain</text>
+<text x="467" y="111" font-size="16" font-weight="600" text-anchor="start" class="muted" fill="#506478">Total wait</text>
+<text x="694" y="111" font-size="16" font-weight="600" text-anchor="end" class="muted" fill="#506478">Change</text>
+<rect x="26" y="123" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="158" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Native APFS</text>
+<text x="222" y="153" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">10.42 GB</text>
+<text x="428" y="153" font-size="17" font-weight="600" text-anchor="end" class="native" fill="#53677c">1.00×</text>
+<rect x="222" y="162" width="206.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="222" y="162" width="206.000" height="9" rx="3" class="native" fill="#53677c"/>
+<text x="467" y="153" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">109.54 s</text>
+<text x="694" y="153" font-size="17" font-weight="600" text-anchor="end" class="native" fill="#53677c">Baseline</text>
+<rect x="467" y="162" width="227.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="467" y="162" width="227.000" height="9" rx="3" class="native" fill="#53677c"/>
+<text x="26" y="209" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Rust · LZMesh</text>
+<text x="222" y="204" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">4.52 GB</text>
+<text x="428" y="204" font-size="17" font-weight="600" text-anchor="end" class="rust" fill="#007464">2.31×</text>
+<rect x="222" y="213" width="206.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="222" y="213" width="89.359" height="9" rx="3" class="rust" fill="#007464"/>
+<text x="467" y="204" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">101.30 s</text>
+<text x="694" y="204" font-size="17" font-weight="600" text-anchor="end" class="rust" fill="#007464">−7.5%</text>
+<rect x="467" y="213" width="227.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="467" y="213" width="209.927" height="9" rx="3" class="rust" fill="#007464"/>
+<text x="26" y="260" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Blood · LZMesh</text>
+<text x="222" y="255" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">4.52 GB</text>
+<text x="428" y="255" font-size="17" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">2.31×</text>
+<rect x="222" y="264" width="206.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="222" y="264" width="89.359" height="9" rx="3" class="blood" fill="#285dbc"/>
+<text x="467" y="255" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">99.18 s</text>
+<text x="694" y="255" font-size="17" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">−9.5%</text>
+<rect x="467" y="264" width="227.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="467" y="264" width="205.538" height="9" rx="3" class="blood" fill="#285dbc"/>
+<text x="26" y="311" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Rust · LZBitmap</text>
+<text x="222" y="306" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">5.05 GB</text>
+<text x="428" y="306" font-size="17" font-weight="600" text-anchor="end" class="rust" fill="#007464">2.06×</text>
+<rect x="222" y="315" width="206.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="222" y="315" width="99.837" height="9" rx="3" class="rust" fill="#007464"/>
+<text x="467" y="306" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">97.74 s</text>
+<text x="694" y="306" font-size="17" font-weight="600" text-anchor="end" class="rust" fill="#007464">−10.8%</text>
+<rect x="467" y="315" width="227.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="467" y="315" width="202.559" height="9" rx="3" class="rust" fill="#007464"/>
+<text x="26" y="362" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Blood · LZBitmap</text>
+<text x="222" y="357" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">5.05 GB</text>
+<text x="428" y="357" font-size="17" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">2.06×</text>
+<rect x="222" y="366" width="206.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="222" y="366" width="99.837" height="9" rx="3" class="blood" fill="#285dbc"/>
+<text x="467" y="357" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">101.21 s</text>
+<text x="694" y="357" font-size="17" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">−7.6%</text>
+<rect x="467" y="366" width="227.000" height="9" rx="3" class="track" fill="#e3eaf0"/>
+<rect x="467" y="366" width="209.750" height="9" rx="3" class="blood" fill="#285dbc"/>
+<rect x="26" y="391" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="419" font-size="17" font-weight="400" text-anchor="start" class="muted" fill="#506478">The active package and its incremental files stayed on APFS.</text>
+</svg>

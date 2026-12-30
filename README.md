@@ -4,11 +4,61 @@ SmartDisk is an experimental Mac app for keeping developer files compressed **wh
 
 Start with a disposable build cache. Keep the original source and independent backups on a different volume. The goal is twice the effective space with less than 5% extra build time. The outcome depends heavily on the workload. Repeatedly linking a very large executable or waiting for database syncs can cost substantially more.
 
-## Measurements on this Mac
+**Download for Apple Silicon** · [Rust app](https://github.com/itzikiusa/smartdisk/releases/download/v0.2.0/SmartDisk-Rust.zip) · [Blood app](https://github.com/itzikiusa/smartdisk/releases/download/v0.2.0/SmartDisk-Blood.zip) · [Release notes and checksums](https://github.com/itzikiusa/smartdisk/releases/tag/v0.2.0)
 
-Open the [single-file dashboard](bench/profile/) for build times, the effects of edits, storage projections, CPU, memory, heap allocations, feature limits and recovery checks. The report works offline. Its calculators let you change the Rust and Go mix, set minimum codec speeds and estimate the wait for a day of builds.
+## Benchmarks
 
-For a frequently edited Rust binary, try [keeping its package and incremental cache on APFS](docs/CACHES.md) while dependencies use a compressed volume. A separate [one-time APFS copy](bench/real/CACHE-TOOLS.md) also works for rarely changed caches. A packed file can expand on opening for write.
+**For everyday Rust edits, start with Cargo → Dependencies.** [Keep the active package and its incremental files on native APFS](docs/CACHES.md#keep-a-frequently-linked-rust-package-on-native-apfs). Compress the dependencies. On a Mac with an M3 Max, 48 GiB of RAM and macOS 27.3, this cut disk use from **10.42 GB to 4.52–5.05 GB**. That includes the files left on native storage.
+
+![Native APFS used 10.42 GB and took 109.54 seconds. Rust and Blood used 4.52 to 5.05 GB and took 97.74 to 101.30 seconds for the same ten edits and ten unchanged builds.](docs/benchmarks/rust-builds.svg)
+
+Each setup built the same Rust project with four jobs and incremental compilation. We rotated the order across ten synthetic edits. Each edit was followed by an unchanged build. The totals exclude the initial cold build. Native APFS used `cargo build` and the split layouts used `cargo rustc` with Rust 1.100.0, 128 KiB blocks and sharing enabled. The results compare these workflows. They cannot isolate the effect of compression alone.
+
+### How often did an edit take longer?
+
+**36 of 40 edits finished within 5% of the matching APFS time or faster.** Each compressed setup missed the target once. The largest delay was 4.02 seconds, from 11.19 to 15.21 seconds. The unchanged builds met the target in 26 of 40 attempts.
+
+![Each compressed setup met the 5% slowdown target for nine of ten edits. The four exceptions took 12.7% to 36.0% longer than native APFS.](docs/benchmarks/rust-edits.svg)
+
+| Setup | Cold build | Edit | Unchanged | Build CPU per edit | Helper CPU per edit | Peak helper RAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Native APFS | 265.22 s | 10.108 s | 0.898 s | 14.71 s | — | — |
+| Rust · LZMesh | 285.08 s | 8.612 s | 0.857 s | 15.06 s | 0.30 s | 91.1 MiB |
+| Blood · LZMesh | 270.97 s | 8.364 s | 0.815 s | 15.03 s | 0.13 s | 90.4 MiB |
+| Rust · LZBitmap | 264.96 s | 8.456 s | 0.841 s | 15.18 s | 0.15 s | 87.7 MiB |
+| Blood · LZBitmap | 267.96 s | 8.452 s | 0.731 s | 15.00 s | 0.07 s | 87.4 MiB |
+
+Edit, unchanged and CPU times are medians. Each setup had one cold build. CPU seconds add up across cores. Helper CPU includes checkpoints and peak helper RAM includes the cold build. The compiler and desktop app use additional memory.
+
+### Where does compression pay off?
+
+![Disk savings on Go and Rust workloads ranged from 46% to 76%. Small samples of compressed video, photos and game assets used 3.7% to 9.4% more space.](docs/benchmarks/workloads.svg)
+
+| Separate workload | Native APFS | Rust | Blood | Time tradeoff |
+| --- | ---: | ---: | ---: | --- |
+| Go standard library and tools | 623.4 MB | 151.1 MB | 151.1 MB | **4.12×**. Median paired cold builds took 3.7% longer with Rust and 6.3% longer with Blood. Both met the 5% target in five of six warm rounds. |
+| 15 retained Rust builds | 156.40 GB | 46.42 GB | 46.47 GB | **3.37×**. Median cold builds took 14.8% and 21.9% longer. Reopening the caches after a full read took about 4.08 s per build versus 0.65 s on APFS. |
+| One Rust checkout, all outputs compressed | 11.06 GB | 5.99 GB | 5.82 GB | **1.85–1.90×** after tests. Median edit time rose from 6.74 s to 11.38 s with Rust and 10.89 s with Blood. |
+
+Space gain divides the native disk allocation by the total host space used. The retained builds used LZMesh with 128 KiB blocks. Go and the fully compressed checkout used LZBitmap with 64 KiB blocks. These runs used different projects or compiler settings. A 4× gain on a Go cache says little about a whole drive.
+
+Leave already compressed movies, photos and game packages on native storage. Small synthetic samples of H.264, JPEG, PNG and ZIP assets grew by 3.7–9.4% once the volume overhead was included. A [one-time APFS copy](bench/real/CACHE-TOOLS.md) can help with rarely changed caches. A packed file can expand on opening for write.
+
+<details>
+<summary>Rust and Blood implementation size, launch and heap allocations</summary>
+
+| Measured build | Engine code | Test code | Functions | Decision points | App size | Launch | Idle RAM |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Rust | 390 lines | 299 lines | 13 | 76 | 7.10 MB | 201.8 ms | 109.4 MiB |
+| Blood | 168 lines | 30 lines | 14 | 66 | 6.72 MB | 197.4 ms | 109.4 MiB |
+
+Both engines share the Swift interface, C storage layer and Apple codecs. Decision points are syntax estimates. Sizes refer to the unzipped local benchmark apps. Launch and idle values are medians over six alternating rounds.
+
+The two engines produced identical encoded sizes across 2,520 paired cases. With the reusable buffers used by the mounted helper, each engine made **zero measured heap calls after setup in 282,624 operations**. With fresh buffers for every request, Rust made 847,872 calls and Blood made 823,296. The counter covers the engine only.
+
+</details>
+
+[Download the offline HTML report](https://github.com/itzikiusa/smartdisk/releases/download/v0.2.0/SmartDisk-Live.html) to explore individual edits, storage projections, CPU, memory, codecs and recovery checks. The [benchmark methods](bench/profile/), [source measurements](bench/profile/results.json.gz) and [chart generator](bench/profile/charts.py) let you check the figures.
 
 ## Try it
 

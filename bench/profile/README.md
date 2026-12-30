@@ -2,6 +2,12 @@
 
 The [reference results](results.json.gz) contain aggregate measurements, including 2,520 entries for the operation explorer. They contain no source files, per-file maps, user paths or raw process traces.
 
+## Check the README benchmarks
+
+From the repository root, run `python3 -B bench/profile/charts.py --check` to compare all three [README graphs](../../README.md#benchmarks) with the reference results. To regenerate them after reviewing new measurements, omit `--check`. The generator checks the session totals, matched edit counts and storage ratios before drawing the figures. It never starts a build or mounts a volume.
+
+The graphs use host allocation. A positive saving means fewer bytes used than on native APFS. A negative edit time change means a faster build. The 5% limit applies to each edit compared with its own control. A fast total can hide a slow edit.
+
 ## Open a single HTML report
 
 Run these commands from the root of this repository. Choose a new file name to preserve an existing report.
