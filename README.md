@@ -4,6 +4,12 @@ SmartDisk is an experimental Mac app for keeping developer files compressed **wh
 
 Start with a disposable build cache. Keep the original source and independent backups on a different volume. The goal is twice the effective space with less than 5% extra build time. The outcome depends heavily on the workload. Repeatedly linking a very large executable or waiting for database syncs can cost substantially more.
 
+## Measurements on this Mac
+
+Open the [single-file dashboard](bench/profile/) for build times, the effects of edits, storage projections, CPU, memory, heap allocations, feature limits and recovery checks. The report works offline. Its calculators let you change the Rust and Go mix, set minimum codec speeds and estimate the wait for a day of builds.
+
+For a frequently edited Rust binary, try [keeping its package and incremental cache on APFS](docs/CACHES.md) while dependencies use a compressed volume. A separate [one-time APFS copy](bench/real/CACHE-TOOLS.md) also works for rarely changed caches. A packed file can expand on opening for write.
+
 ## Try it
 
 Use Apple Silicon with macOS 26 or later to mount volumes. The preview runs on macOS 15 or later. These builds use Swift 6, the macOS SDK, Apple Compression, SQLite and either [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) or Rust 1.100.0. The build scripts use installed compilers. For Blood set `BLOOD` to the compiler path if needed. For Rust use the matching installed toolchain. The two apps share a disk format. Each has a separate preference domain.

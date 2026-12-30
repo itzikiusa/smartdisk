@@ -52,11 +52,11 @@ def allocator_totals(rows):
     return totals
 
 
-def engine_data(folder):
-    start, *rows, end = read(folder, "engines.jsonl", True)
+def engine_data(folder, prefix=""):
+    start, *rows, end = read(folder, prefix + "engines.jsonl", True)
     require(end["type"] == "summary" and start["type"] == "start" and not end["failures"]
             and len(rows) == start["cases"] == end["cases"], "incomplete engine trials")
-    allocations = read(folder, "allocations.json")
+    allocations = read(folder, prefix + "allocations.json")
     require(allocations["engine_builds"] == start["engine_builds"], "allocation archive mismatch")
     require(allocations["verified"] and len(allocations["rows"]) == allocations["cases"],
             "incomplete allocation trials")
