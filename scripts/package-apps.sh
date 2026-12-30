@@ -43,7 +43,12 @@ if [[ -n $signing_team ]]; then
 else
     echo "Local development builds. Ad hoc signatures. No Developer ID or notarization." > "$receipt"
 fi
-files=(BUILD.txt)
+preset=Developer-Caches-macOS27.json
+[[ -f examples/$preset && ! -L examples/$preset ]]
+cp "examples/$preset" "$destination/$preset"
+echo "Optional macOS 27+ preset. Export existing Storage rules before importing $preset. Import replaces the rules." >> "$receipt"
+echo "Enable Rust caches and Go caches separately. Preview a folder and review the matches before copying." >> "$receipt"
+files=(BUILD.txt "$preset")
 for label in Rust Blood; do
     if [[ $label = Rust ]]; then engine=rust; else engine=blood; fi
     name="SmartDisk-$label"
@@ -55,6 +60,9 @@ for label in Rust Blood; do
     extracted="$scratch/$name.app"
     verify_app "$extracted" "$engine" > /dev/null
     /usr/bin/diff -qr "$app" "$extracted"
+    if (( $(/usr/bin/sw_vers -productVersion | cut -d. -f1) >= 27 )); then
+        python3 -I -B scripts/test-preset.py "$extracted/Contents/MacOS/smartdisk-inspect" "$destination/$preset"
+    fi
     for program in SmartDisk smartdisk-volume smartdisk-inspect; do
         ( cd "$extracted/Contents/MacOS"; /usr/bin/shasum -a 256 "$program" ) >> "$receipt"
     done

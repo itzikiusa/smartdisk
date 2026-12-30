@@ -10,6 +10,23 @@ In **Storage rules**, start from an example or use **Add rule**. Choose **Leave 
 
 In **Storage preview**, enable the extensions to include and choose the source. After the scan, each group shows its estimated payload. **New volume** fills in the matching settings.
 
+### Start with the developer cache preset
+
+The [macOS 27+ preset](../examples/Developer-Caches-macOS27.json) is also included beside the app zips. To try it without changing saved settings, run this from the repository root after building the app. Change the last path to a folder of build outputs or caches.
+
+```sh
+inspect="$PWD/.build/SmartDisk-Rust.app/Contents/MacOS/smartdisk-inspect"
+"$inspect" --rules examples/Developer-Caches-macOS27.json "$HOME/Projects" rust go
+```
+
+In **Storage rules**, use **Export** to save any existing rules first. **Import** replaces the list after confirmation. Enable **Rust caches** and **Go caches** independently in **Storage preview**.
+
+* `.rlib` and `.rmeta` select Rust with LZMesh, 128 KiB blocks and sharing enabled. Other Cargo artifacts still use the built-in settings unless you add a rule.
+* Go build cache entries and unpacked modules use the built-in Go folder matcher with LZBitmap, 64 KiB blocks and sharing enabled. This leaves unrelated `.a` libraries alone.
+* The listed media, archive and key suffixes stay out of the preview. A suffix list cannot identify every credential or predict whether a game package is compressed. Review the files before copying.
+
+For an active project, right-click the Rust rule, choose **Override in folder** and select the checkout. Try LZ4 with 32 KiB blocks or choose **Leave on native disk**. Repeat the preview to see the change. A build launched with `target/example.rlib` uses a single selected volume for its cache, including other file types written there. An exclusion cannot move individual files out of a running build.
+
 ### Compare the choices on your Mac
 
 Choose **Compare codecs** next to a group. SmartDisk reads up to 16 MiB in blocks spread across that group's files, weighted by their size. Each available codec receives the same bytes at the selected block size. SmartDisk decodes each result and compares it to the input. A fully sampled file is also checked against its preview hash. A partial sample checks file identity and metadata. Use an idle folder and rescan if it changes.

@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "patterns": ["rlib", "rmeta"],
+      "action": "volume",
+      "extension": "rust",
+      "codec": "lzmesh",
+      "blockKiB": 128,
+      "deduplicate": true
+    },
+    {
+      "patterns": ["jpg", "jpeg", "heic", "heif", "png", "webp", "avif", "gif"],
+      "action": "native"
+    },
+    {
+      "patterns": ["mp4", "m4v", "mkv", "mov", "webm", "mp3", "m4a", "aac", "flac", "ogg"],
+      "action": "native"
+    },
+    {
+      "patterns": ["zip", "crate", "7z", "rar", "gz", "bz2", "xz", "zst"],
+      "action": "native"
+    },
+    {
+      "patterns": ["key", "pem", "p12", "pfx", "kdbx", "env"],
+      "action": "native"
+    }
+  ]
+}
