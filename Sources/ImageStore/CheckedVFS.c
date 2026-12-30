@@ -6,9 +6,16 @@
 #include <limits.h>
 #include <string.h>
 
+#ifdef SMARTDISK_PROFILE
+#include "../../bench/profile/trace.h"
+#endif
+
 typedef struct {
     sqlite3_file base;
     int is_main;
+#ifdef SMARTDISK_PROFILE
+    SDTraceFile trace_file;
+#endif
     // SQLite allocates the native file object immediately after this header.
 } CheckedFile;
 
@@ -50,7 +57,14 @@ static int resize(sqlite3_file *f, sqlite3_int64 size) {
 }
 static int flush(sqlite3_file *f, int flags) {
     sqlite3_file *r = underlying(f);
-    return r->pMethods->xSync(r, flags);
+#ifdef SMARTDISK_PROFILE
+    uint64_t start = sd_barrier_clock();
+#endif
+    int rc = r->pMethods->xSync(r, flags);
+#ifdef SMARTDISK_PROFILE
+    sd_trace_xsync(start, ((CheckedFile *)f)->trace_file, flags, rc);
+#endif
+    return rc;
 }
 static int file_size(sqlite3_file *f, sqlite3_int64 *size) {
     sqlite3_file *r = underlying(f);
@@ -129,6 +143,10 @@ static int checked_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *f, int
         return SQLITE_CANTOPEN;
     }
     ((CheckedFile *)f)->is_main = flags & SQLITE_OPEN_MAIN_DB;
+#ifdef SMARTDISK_PROFILE
+    ((CheckedFile *)f)->trace_file = flags & SQLITE_OPEN_WAL ? SD_TRACE_WAL :
+        flags & SQLITE_OPEN_MAIN_DB ? SD_TRACE_MAIN : SD_TRACE_OTHER;
+#endif
     f->pMethods = &checked_methods;
     return SQLITE_OK;
 }

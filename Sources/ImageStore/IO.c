@@ -7,6 +7,17 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef SMARTDISK_PROFILE
+#include "../../bench/profile/trace.c"
+#else
+#define SD_TRACE_BEGIN(kind, off, len) ((void)0)
+#define SD_TRACE_END(result) (result)
+#define SD_BARRIER_ENTER(kind) ((void)0)
+#define SD_BARRIER_LEAVE() ((void)0)
+#define sd_trace_commit_begin(dirty) ((void)0)
+#define sd_trace_commit_end(error) ((void)0)
+#endif
+
 const char *sdi_engine(void) {
 #ifdef SD_RUST_ENGINE
     return "rust";
@@ -61,7 +72,11 @@ int sdi_finish_batch(SDImageStore *s) {
     if (error || sqlite3_get_autocommit(s->db)) return error;
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (s->dirty) error = sdi_save_manifest(s);
-    if (!error) error = transaction(s, "COMMIT");
+    if (!error) {
+        sd_trace_commit_begin(s->dirty);
+        error = transaction(s, "COMMIT");
+        sd_trace_commit_end(error);
+    }
     s->counters.commit_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     if (error) return s->fatal = error;
     if (s->dirty) s->counters.commits++;
@@ -75,7 +90,9 @@ int sdi_sync(void *context) {
     if (!s) return EINVAL;
     pthread_mutex_lock(&s->mutex);
     s->failure = (SDIFailure){SDI_TRANSACTION, 0};
+    SD_BARRIER_ENTER(SYNC);
     int error = sdi_finish_batch(s);
+    SD_BARRIER_LEAVE();
     s->counters.syncs++;
     if (error) note_error(s, error, SDI_SYNC, 0, 0);
     pthread_mutex_unlock(&s->mutex);
@@ -86,6 +103,7 @@ int sdi_checkpoint(SDImageStore *s) {
     if (!s) return EINVAL;
     pthread_mutex_lock(&s->mutex);
     s->failure = (SDIFailure){SDI_TRANSACTION, 0};
+    SD_BARRIER_ENTER(CHECKPOINT);
     int error = sdi_finish_batch(s);
     if (!error) {
         uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
@@ -93,8 +111,12 @@ int sdi_checkpoint(SDImageStore *s) {
         error = sdi_io_result(s, SDI_SQL, rc);
         s->counters.checkpoint_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     }
+    SD_BARRIER_LEAVE();
     if (error && error != EBUSY) note_error(s, error, SDI_CHECKPOINT, 0, 0);
     pthread_mutex_unlock(&s->mutex);
+#ifdef SMARTDISK_PROFILE
+    sd_trace_flush();
+#endif
     return error;
 }
 
@@ -117,9 +139,10 @@ int sdi_read_locked(SDImageStore *s, uint64_t off, void *dst, size_t size) {
 }
 
 int sdi_read(void *context, uint64_t offset, void *dst, size_t length) {
+    SD_TRACE_BEGIN('R', offset, length);
     SDImageStore *s = context;
-    if (!valid_range(s, offset, dst, length)) return EINVAL;
-    if (!length) return 0;
+    if (!valid_range(s, offset, dst, length)) return SD_TRACE_END(EINVAL);
+    if (!length) return SD_TRACE_END(0);
     pthread_mutex_lock(&s->mutex);
     s->failure = (SDIFailure){SDI_TRANSACTION, 0};
     int error = sdi_read_locked(s, offset, dst, length);
@@ -127,7 +150,7 @@ int sdi_read(void *context, uint64_t offset, void *dst, size_t length) {
     if (error) note_error(s, error, SDI_READ, offset, length);
     else s->counters.read_bytes += length;
     pthread_mutex_unlock(&s->mutex);
-    return error;
+    return SD_TRACE_END(error);
 }
 
 static int write_locked(SDImageStore *s, uint64_t offset, const void *src, size_t length,
@@ -187,21 +210,24 @@ int sdi_write(void *context, uint64_t offset, const void *src, size_t length) {
 
 int sdi_write_with_task(void *context, uint64_t offset, const void *src, size_t length,
                         void (*task)(void *), void *argument) {
+    SD_TRACE_BEGIN('W', offset, length);
     SDImageStore *s = context;
-    if (!valid_range(s, offset, src, length)) return EINVAL;
-    if (!length) return 0;
+    if (!valid_range(s, offset, src, length)) return SD_TRACE_END(EINVAL);
+    if (!length) return SD_TRACE_END(0);
     pthread_mutex_lock(&s->mutex);
     s->failure = (SDIFailure){SDI_TRANSACTION, 0};
     uint64_t committed = s->counters.commit_ns;
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    SD_BARRIER_ENTER(AUTO);
     int error = write_locked(s, offset, src, length, task, argument);
+    SD_BARRIER_LEAVE();
     s->counters.write_ns += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     s->counters.write_commit_ns += s->counters.commit_ns - committed;
     s->counters.writes++;
     if (error) note_error(s, error, SDI_WRITE, offset, length);
     else s->counters.written_bytes += length;
     pthread_mutex_unlock(&s->mutex);
-    return error;
+    return SD_TRACE_END(error);
 }
 
 // Import only allocated extents of an empty APFS image, before it is mounted.

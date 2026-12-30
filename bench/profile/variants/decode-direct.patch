@@ -1,0 +1,53 @@
+diff --git a/Sources/ImageStore/Decode.c b/Sources/ImageStore/Decode.c
+--- a/Sources/ImageStore/Decode.c
++++ b/Sources/ImageStore/Decode.c
+@@ -29,6 +29,9 @@
+     Decoder *job = (Decoder *)target;
+     if (!job->verified || job->received || slot || !dst || job->encoded < 0 ||
+         (size_t)job->encoded > capacity) return -1;
+-    if (job->encoded) memcpy(dst, job->record, (size_t)job->encoded);
++    // A parallel read has already staged this record in the engine input.
++    // A speculative write comparison still supplies a separate record.
++    if (job->encoded && dst != job->record)
++        memcpy(dst, job->record, (size_t)job->encoded);
+     job->received = true;
+     return job->encoded;
+@@ -42,8 +45,21 @@
+         if (!CC_SHA256(job->record, (CC_LONG)job->encoded, actual) ||
+             memcmp(actual, job->expected.bytes, sizeof(actual))) return;
+     }
+     job->verified = true;
++    // Only parallel reads stage the record in packed. The SQL fetch has
++    // checked occupancy and slot seals. A raw block also passed the full
++    // payload hash above. Neither a raw block nor a hole has a codec stream.
++    if (job->record == b->packed &&
++        (!job->encoded || (size_t)job->encoded == b->block_bytes)) {
++        if (!job->output || job->begin >= b->block_bytes ||
++            job->count > b->block_bytes - job->begin ||
++            (job->policy > 3 && sd_policy_available(job->policy) != 1)) return;
++        if (job->encoded) memcpy(job->output, job->record + job->begin, job->count);
++        else memset(job->output, 0, job->count);
++        job->ok = true;
++        return;
++    }
+     // The normal engine path checks the full decoded block before copying
+     // the requested portion. Each job owns a disjoint output range.
+     job->ok = sd_buffered_read(b, (uintptr_t)job, b->block_bytes, b->block_bytes,
+                                job->begin, job->output, job->count, job->policy) == 1 && job->received;
+@@ -76,11 +92,11 @@
+             SDImageBuffers *b = i ? &s->parallel[i - 1] : &s->buffers;
+             size_t begin = off % size;
+             size_t count = length < size - begin ? length : size - begin;
+-            jobs[i] = (Decoder){.callback = {SD_DECODER}, .buffers = b, .record = b->check, .begin = begin, .count = count,
+-                                .output = dst, .policy = s->config.policy};
+-            // The encoder's round-trip scratch is idle during a read. It keeps
+-            // a private copy valid after the SQLite statement has been reset.
+-            jobs[i].encoded = sdi_fetch_record(s, off / size, b->check, size, &jobs[i].expected);
++            jobs[i] = (Decoder){.callback = {SD_DECODER}, .buffers = b, .record = b->packed,
++                                .begin = begin, .count = count, .output = dst, .policy = s->config.policy};
++            // Copy the SQLite blob once, before resetting the statement.
++            // Both engines fetch into this lane-local buffer before decoding.
++            jobs[i].encoded = sdi_fetch_record(s, off / size, b->packed, size, &jobs[i].expected);
+             if (jobs[i].encoded < 0) return 0;
+             dst += count;
+             length -= count;

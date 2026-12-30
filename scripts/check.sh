@@ -45,7 +45,9 @@ if (( stress )); then
 fi
 clang -O2 -Wall -Wextra -Werror bench/live_read/reader.c -o "$evidence/reader"
 export SMARTDISK_LIVE_READER="$evidence/reader"
-for suite in builds cargo_edits cargo_units corpus data deltalink density hotlink integrity interop iofault live_read media real relink report transactions; do
+bash bench/profile/build.sh "$evidence/profile" --tools-only
+export SMARTDISK_REPLAY="$evidence/profile/replay" SMARTDISK_ADVISE="$evidence/profile/advise"
+for suite in builds cargo_edits cargo_units corpus data deltalink density hotlink integrity interop iofault live_read media profile real relink report transactions; do
     python3 -B -m unittest discover -s "bench/$suite" -v
 done
 python3 -B bench/test_compare.py
