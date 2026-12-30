@@ -114,6 +114,39 @@ class StorageTests(unittest.TestCase):
         self.assertIn("Native / Rust", text)
         self.assertNotIn("Native / Blood", text)
 
+    def test_compare_each_checkout_to_its_own_baseline_including_exact_threshold(self):
+        inputs = raw("native", "rust")
+        mounted = inputs["groups"][0]["runs"][1]
+        find(mounted, "warm")["seconds"] = 1.05
+        find(mounted, "reopen-reuse")["seconds"] = 2.10001
+        [s for s in mounted["samples"] if s["phase"] == "cold"][1]["seconds"] = 19
+        result = storage.collect(inputs)
+        side = result["groups"][0]["sides"]["rust"]
+        first, second = side["points"]
+        self.assertEqual(first["within_5pct"], dict(warm=1, cold=0, reopen=0))
+        self.assertEqual(second["within_5pct"], dict(warm=1, cold=1, reopen=0))
+        self.assertAlmostEqual(first["total_seconds"], 14.15001)
+        self.assertAlmostEqual(second["total_seconds"], side["cargo_seconds"])
+        self.assertAlmostEqual(second["total_delta_pct"], side["cargo_delta_pct"])
+        self.assertIn("| Rust | 1/2 | 1/2 | 0/2 |", "\n".join(storage.markdown({"trees": result})))
+
+    def test_separate_command_and_helper_cpu_from_elapsed_time(self):
+        inputs = raw("native", "blood")
+        mounted = inputs["groups"][0]["runs"][1]
+        find(mounted, "cold").update(user_seconds=21, system_seconds=2)
+        find(mounted, "warm").update(user_seconds=.25, system_seconds=.125)
+        find(mounted, "reopen-reuse").update(user_seconds=.5, system_seconds=.25)
+        result = storage.collect(inputs)
+        sides = result["groups"][0]["sides"]
+        self.assertNotIn("helper_cpu_seconds", sides["native"]["points"][0])
+        first, second = sides["blood"]["points"]
+        self.assertEqual((first["cold_cpu_seconds"], first["warm_cpu_seconds"], first["reopen_cpu_seconds"]),
+                         (23, .375, .75))
+        self.assertEqual(first["helper_peak_rss_bytes"], 102 * 1024**2)
+        self.assertEqual(first["helper_cpu_seconds"] + second["helper_cpu_seconds"],
+                         sides["blood"]["helper"]["cpu_seconds"])
+        self.assertIn("| 1 | 10.00 / 1.10 | 11.00 / 23.00 |", "\n".join(storage.markdown({"trees": result})))
+
     def test_reject_unmatched_inputs(self):
         for sides in (("native",), ("blood", "rust"), ("native", "native"), ("native", "blood", "blood")):
             with self.subTest(sides=sides), self.assertRaises(ValueError):

@@ -1,15 +1,40 @@
 """Reject misleading placement evidence before comparing build times."""
+from argparse import Namespace
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from commands import Command
+from commands import Command, helper_digests, participants
+from paired import command_schedule
 from workloads import VerificationError
 
 
 class IncrementalPlacement(unittest.TestCase):
+    def test_compare_two_codecs_and_two_helpers_in_one_balanced_rotation(self):
+        rust, blood = self.run_case.work / "rust", self.run_case.work / "blood"
+        rust.write_bytes(b"one")
+        blood.write_bytes(b"two")
+        args = Namespace(tool=rust, compare_active=blood, codec="lzmesh", mode=["active"])
+        choices = list(participants(args))
+        names = [row[0] for row in choices]
+        self.assertEqual(names, ["native", "rust-lzmesh", "blood-lzmesh", "blood-lzbitmap", "rust-lzbitmap"])
+        self.assertEqual({(m, p, c) for _, m, p, c in choices[1:]},
+                         {("active", p, c) for p in (rust, blood) for c in ("lzmesh", "lzbitmap")})
+        for phase in ("edit", "warm"):
+            orders = [order for kind, _, order in command_schedule(names, 10, "interleaved") if phase == kind]
+            self.assertEqual(len(orders), 10)
+            for position in zip(*orders):
+                self.assertEqual([position.count(name) for name in names], [2] * 5)
+        before = helper_digests(args)
+        blood.write_bytes(b"change")
+        self.assertNotEqual(before, helper_digests(args))
+        args.compare_active = None
+        self.assertEqual(helper_digests(args), dict(helper_sha256=before["helpers"]["rust"]))
+        self.assertEqual(list(participants(args)), [("native", "native", None, "lzmesh"),
+                                                  ("active", "active", rust, "lzmesh")])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

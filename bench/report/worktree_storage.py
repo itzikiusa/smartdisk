@@ -89,6 +89,10 @@ def sharing(row, cfg):
                 saved_pct=100 * saved / unshared)
 
 
+def helper_cpu(start, end):
+    return sum(end[k] - start[k] for k in ("user_cpu_us", "system_cpu_us")) / 1e6
+
+
 def helper(rows, cfg):
     """CPU and peak RSS through the last retained build, before the first hash sweep."""
     for phase in ("create", "mount", "before", "built", "eject", "verify", "remount",
@@ -108,8 +112,7 @@ def helper(rows, cfg):
                     "helper error or regressing counters")
             previous = current
     start, end = rows["before"][0]["metrics"], first[-1]["metrics"]
-    cpu_us = sum(end[k] - start[k] for k in ("user_cpu_us", "system_cpu_us"))
-    return dict(cpu_seconds=cpu_us / 1e6, peak_rss_bytes=end["peak_rss_bytes"],
+    return dict(cpu_seconds=helper_cpu(start, end), peak_rss_bytes=end["peak_rss_bytes"],
                 checkpoint_seconds=sum(r["helper_seconds"] for r in rows["built"]))
 
 
@@ -179,6 +182,7 @@ def summarize(run):
                         and match["files"] <= match["bytes"] <= point["logical_bytes"] - prev["logical_bytes"]
                         and bool(match["files"]) == bool(match["bytes"]) and (i or match["files"] == 0),
                         "invalid checkout match counts")
+    helper_totals = helper(rows, cfg) if mounted else None
     points = []
     matched_files = matched_bytes = 0
     for i, point in enumerate(rows["built"]):
@@ -191,13 +195,21 @@ def summarize(run):
             detail.update(matched_files=matched_files, matched_bytes=matched_bytes)
         detail.update(cold_seconds=rows["cold"][i]["seconds"], warm_seconds=rows["warm"][i]["seconds"],
                       reopen_seconds=rows["reopen-reuse"][i]["seconds"])
+        for phase, label in (("cold", "cold"), ("warm", "warm"), ("reopen-reuse", "reopen")):
+            timing = rows[phase][i]
+            detail[label + "_cpu_seconds"] = timing["user_seconds"] + timing["system_seconds"]
+        if mounted:
+            # One checkpoint brackets both builds. Do not attribute all the
+            # helper's CPU to either command or mix in the second mount.
+            detail["helper_cpu_seconds"] = helper_cpu(snapshots[i]["metrics"], point["metrics"])
+            detail["helper_peak_rss_bytes"] = point["metrics"]["peak_rss_bytes"]
         points.append(detail)
     commands = [sample for phase in COMMANDS for sample in rows[phase]]
     result = dict(points=points, engine_build=cfg["engine_build"] if mounted else None,
                   host_bytes=last["host_bytes"], logical_bytes=last["logical_bytes"],
                   cargo_seconds=sum(r["seconds"] for r in commands),
                   cargo_cpu_seconds=sum(r["user_seconds"] + r["system_seconds"] for r in commands),
-                  helper=helper(rows, cfg) if mounted else None,
+                  helper=helper_totals,
                   sharing=sharing(rows["verify"][0], cfg) if mounted else None,
                   last_sharing=sharing(rows["last_verify"][0], cfg) if mounted else None)
     for key in ("cold_seconds", "warm_seconds", "reopen_seconds"):
@@ -240,8 +252,17 @@ def collect(raw):
             native = sides["native"]
             for side in sides.values():
                 storage_comparison(side, native)
+                hits = dict(cold=0, warm=0, reopen=0)
+                elapsed = reference = 0
                 for point, base in zip(side["points"], native["points"]):
                     storage_comparison(point, base)
+                    for phase in hits:
+                        key = phase + "_seconds"
+                        hits[phase] += int(point[key] <= base[key] * 1.05)
+                        elapsed += point[key]
+                        reference += base[key]
+                    point.update(within_5pct=hits.copy(), total_seconds=elapsed,
+                                 total_delta_pct=100 * (elapsed / reference - 1))
                 for phase in ("cargo", "cold", "warm", "reopen"):
                     key = phase + "_seconds"
                     side[phase + "_delta_pct"] = 100 * (side[key] / native[key] - 1)
@@ -280,6 +301,16 @@ def markdown(data):
             times = " | ".join(elapsed(k) for k in ("cargo", "cold", "warm", "reopen"))
             lines.append(f'| {LABELS[key]} | {side["host_bytes"]/GIB:.2f} | {side["native_per_host"]:.2f}× '
                          f'| {side["saved_bytes"]/GIB:.2f} | {times} |')
+        lines.extend(["", "The counts compare each command against the same checkout on native APFS. "
+                      "A pass takes at most 105% of its control time. The runs were serial. "
+                      "Background load and cache state can differ between configurations.", "",
+                      "| Storage | Cold within 5% | Warm within 5% | Reopened within 5% | Cargo CPU |",
+                      "| --- | ---: | ---: | ---: | ---: |"])
+        for key, side in sides.items():
+            counts = side["points"][-1]["within_5pct"]
+            hits = " | ".join("—" if key == "native" else f'{counts[k]}/{group["trees"]}'
+                              for k in ("cold", "warm", "reopen"))
+            lines.append(f'| {LABELS[key]} | {hits} | {side["cargo_cpu_seconds"]:,.1f} s |')
         lines.extend(["", "| Retained | Native GiB | " + " | ".join(
             f"{LABELS[k]} GiB | Native / {LABELS[k]}" for k in engines) + " |",
             "| ---: | ---: |" + " ---: | ---: |" * len(engines)])
@@ -290,6 +321,19 @@ def markdown(data):
                 cells.extend([f'{sample["host_bytes"]/GIB:.2f}', f'{sample["native_per_host"]:.2f}×'])
             lines.append("| " + " | ".join(cells) + " |")
         lines.append("")
+        lines += [
+            "<details>", "<summary>Clean build elapsed and CPU seconds by checkout</summary>", "",
+            "Each cell gives elapsed seconds / Cargo process tree CPU seconds. CPU across several cores can exceed "
+            "elapsed time. Helper CPU is recorded separately. A long wait can reflect I/O or scheduling delays. "
+            "These measurements alone cannot separate them.", "",
+            "| Checkout | " + " | ".join(LABELS[k] for k in sides) + " |",
+            "| ---: |" + " ---: |" * len(sides),
+        ]
+        for index in range(group["trees"]):
+            values = [row["points"][index] for row in sides.values()]
+            costs = (f'{p["cold_seconds"]:.2f} / {p["cold_cpu_seconds"]:.2f}' for p in values)
+            lines.append(f"| {index+1} | " + " | ".join(costs) + " |")
+        lines += ["", "</details>", ""]
         native = sides["native"]
         final = native["points"][-1]
         if "matched_bytes" in final:

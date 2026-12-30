@@ -1,4 +1,26 @@
 'use strict';
+// Scale all samples within each matched trial. The control and candidate must
+// always come from the same schedule, even when both engines use one codec.
+function estimateBuildDay(trials, counts, clock) {
+  if (counts.length !== 3 || !counts.every(n => Number.isSafeInteger(n) && n >= 0) || !counts.some(Boolean)) {
+    throw new RangeError('Enter whole numbers of zero or more and include at least one build.');
+  }
+  const [cold, edit, warm] = counts;
+  const mean = numbers => numbers.reduce((sum, n) => sum + n, 0) / numbers.length;
+  const wait = c => cold * c.cold_s + edit * mean(c[clock + 'edit_times']) + warm * mean(c.warm_times);
+  const rows = [];
+  for (const trial of trials) {
+    if (trial.helper_identity !== 'App helper') continue;
+    const native = wait(trial.cases[0]);
+    for (const c of trial.cases.slice(1)) {
+      if (!['volume', 'package', 'active'].includes(c.mode)) continue;
+      const seconds = wait(c);
+      rows.push({trial, placement:c, native, seconds, within:seconds <= native * 1.05});
+    }
+  }
+  return rows;
+}
+
 function renderBuildSpeed(report) {
   if (!report) {
     el('speed-tab').remove();
@@ -84,10 +106,43 @@ function renderBuildSpeed(report) {
       }
     }
     const runs = report.commands.map((g, i) => ({...g, label:[
-      g.variant || ('Trial ' + (i + 1)), names[g.config.engine], g.config.codec.toUpperCase(), g.config.block_bytes / 1024 + ' KiB',
+      g.helper_identity, names[g.config.engine], g.variant || ('Trial ' + (i + 1)), g.config.codec.toUpperCase(), g.config.block_bytes / 1024 + ' KiB',
       'dedup ' + (g.config.shared_blocks ? 'on' : 'off'), g.rustc.split(' ')[1],
       g.edit_order + ' edits', 'strip ' + g.strip
     ].join(' · ')}));
+    // Open a measured app configuration first, keeping every earlier control available.
+    let preferred = runs.findIndex(r => r.helper_identity === 'App helper' && r.shared_control);
+    if (preferred < 0) preferred = runs.findIndex(r => r.helper_identity === 'App helper' && r.cases.some(c => c.mode === 'active'));
+    if (preferred > 0) runs.unshift(...runs.splice(preferred, 1));
+    const inputs = ['day-cold', 'day-edit', 'day-warm'].map(el);
+    function buildDay() {
+      const error = el('day-error');
+      error.textContent = '';
+      for (const field of inputs) field.removeAttribute('aria-invalid');
+      let rows;
+      try {
+        rows = estimateBuildDay(runs, inputs.map(field => field.valueAsNumber), val('workflow-clock'));
+      } catch (e) {
+        if (!(e instanceof RangeError)) throw e;
+        for (const field of inputs) field.setAttribute('aria-invalid', 'true');
+        error.textContent = e.message;
+        el('day-estimate').replaceChildren();
+        return;
+      }
+      el('build-day').hidden = !rows.length;
+      const time = s => s >= 60 ? format(s / 60, 2) + ' min' : fromSeconds(s);
+      table('day-estimate', ['App and placement','Schedule','Native','Estimated','vs native','Within 5%','Space'],
+        rows.map(({trial, placement, native, seconds, within}) => {
+          const cfg = trial.config;
+          const label = [names[cfg.engine], placement.name, cfg.codec.toUpperCase() + ' ' +
+            cfg.block_bytes / 1024 + ' KiB', cfg.shared_blocks ? 'sharing on' : 'sharing off'].join(' · ');
+          return [label, trial.shared_control ? 'Shared control' : trial.edit_order, time(native), time(seconds), pct(delta(seconds, native)),
+            within ? 'Yes' : 'No', ratio(placement.ratio)];
+        }));
+    }
+    for (const field of inputs) field.addEventListener('input', buildDay);
+    el('workflow-clock').addEventListener('change', buildDay);
+    buildDay();
     function workflow() {
       const group = runs[val('workflow-trial')];
       const clock = val('workflow-clock');
@@ -124,7 +179,12 @@ function renderBuildSpeed(report) {
         ' of native files by logical size across all builds. Median edit writes to the clone were ' +
         amount(staged.changed_bytes) + '. The median patch took ' + fromSeconds(staged.patch_s) + ' within Cargo.';
       const hasOptionalCheck = group.cases.some(c => c.external_s != null);
-      el('workflow-note').textContent = group.edits + ' ' + group.edit_mode + ' edits with ' + group.jobs +
+      const origin = group.helper_identity === 'App helper' ? 'The helper matches the app executable. ' :
+        group.helper_identity === 'Different helper' ? 'This trial used a different helper executable. ' :
+          'This trial cannot establish an exact helper match. ';
+      const comparison = group.shared_control ?
+        'Both engines and both codecs ran against this same native control in one rotation. ' : '';
+      el('workflow-note').textContent = origin + comparison + group.edits + ' ' + group.edit_mode + ' edits with ' + group.jobs +
         ' jobs and incremental builds ' + (group.incremental ? 'on' : 'off') +
         (group.edit_order === 'consecutive' ?
           '. Each checkout completed every edit before switching, starting with native APFS. Changing load can skew this comparison. ' :
@@ -196,6 +256,16 @@ function renderBuildSpeed(report) {
       '. Timings refer to that checkout alone. Each checkout has separate output folders. ' +
       'Identical blocks can share space on a single volume when sharing is enabled.';
     const local = group.sides.native.points[index];
+    const tally = (name, value) => name === 'native' ? '—' : value + '/' + (index + 1);
+    table('tree-budget', ['Storage','Clean within 5%','Unchanged within 5%','Reopened within 5%','Total wait','vs native'],
+      costs.map(([name, r]) => [name, tally(name, r.within_5pct.cold), tally(name, r.within_5pct.warm),
+        tally(name, r.within_5pct.reopen), fromSeconds(r.total_seconds),
+        name === 'native' ? '—' : pct(r.total_delta_pct)]));
+    table('tree-cpu', ['Storage','Clean wait','Clean CPU','Unchanged CPU','Reopened CPU','Helper CPU','Helper peak RSS'],
+      costs.map(([name, r]) => [name, fromSeconds(r.cold_seconds), fromSeconds(r.cold_cpu_seconds),
+        fromSeconds(r.warm_cpu_seconds), fromSeconds(r.reopen_cpu_seconds),
+        name === 'native' ? '—' : fromSeconds(r.helper_cpu_seconds),
+        name === 'native' ? '—' : ram(r.helper_peak_rss_bytes)]));
     if (index > 0 && local.matched_bytes != null) {
       el('tree-note').textContent += ' In the native control, ' + format(local.matched_files, 0) +
         ' nonempty files matched the size and SHA-256 of a file in an earlier checkout. That covers ' +

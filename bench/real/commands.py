@@ -254,20 +254,45 @@ class Command(PairedBuild):
             self.compare(before)
 
 
+def participants(args):
+    """Keep each native directory, build cache and SmartDisk image independent."""
+    yield "native", "native", None, args.codec
+    if args.compare_active:
+        for engine, codec in (("rust", "lzmesh"), ("blood", "lzmesh"),
+                              ("blood", "lzbitmap"), ("rust", "lzbitmap")):
+            tool = args.tool if engine == "rust" else args.compare_active
+            yield f"{engine}-{codec}", "active", tool, codec
+    else:
+        for mode in args.mode:
+            yield mode, mode, args.tool, args.codec
+
+
+def helper_digests(args):
+    def digest(tool):
+        return hashlib.sha256(tool.read_bytes()).hexdigest()
+    if args.compare_active:
+        return dict(helpers=dict(rust=digest(args.tool), blood=digest(args.compare_active)))
+    return dict(helper_sha256=digest(args.tool))
+
+
 def experiment(args, folder):
-    helper_digest = hashlib.sha256(args.tool.read_bytes()).hexdigest()
+    identities = helper_digests(args)
     builders = {}
-    for i, mode in enumerate(("native", *args.mode)):
+    for i, (label, mode, tool, codec) in enumerate(participants(args)):
         root = folder / f"case-{i}"
         root.mkdir()
-        child = argparse.Namespace(**dict(vars(args), tool=None if mode == "native" else args.tool))
-        builders[mode] = Command(child, root, mode)
-        builders[mode].prepare()
+        child = argparse.Namespace(**dict(vars(args), tool=tool, codec=codec))
+        child.options = ["--codec", codec, "--block-kib", str(args.block_kib), "--dedup", args.dedup]
+        builders[label] = Command(child, root, mode)
+        builders[label].prepare()
     require(len({item.original for item in builders.values()}) == 1, "inconsistent initial sources")
     rounds = []
     with ExitStack() as stack:
-        for item in builders.values():
+        for label, item in builders.items():
             item.start(stack)
+            if args.compare_active and label != "native":
+                require(label == item.config["engine"] + "-" + item.config["codec"],
+                        "wrong helper for active comparison")
         for phase, tag, names in command_schedule(list(builders), args.edits, args.edit_order):
             rounds.append(dict(phase=phase, tag=tag, order=names))
             for name in names:
@@ -280,11 +305,11 @@ def experiment(args, folder):
         for name, item in builders.items():
             item.record("readback", inventory=before[name])
     trials = {}
-    for mode, item in builders.items():
-        item.reopen(before[mode])
-        trials[mode] = dict(config=item.config, samples=item.samples)
-    require(hashlib.sha256(args.tool.read_bytes()).hexdigest() == helper_digest, "helper changed during trial")
-    return dict(verified=True, schema=1, helper_sha256=helper_digest,
+    for label, item in builders.items():
+        item.reopen(before[label])
+        trials[label] = dict(config=item.config, samples=item.samples)
+    require(helper_digests(args) == identities, "helper changed during trial")
+    return dict(verified=True, schema=2 if args.compare_active else 1, **identities,
                 machine=platform.machine(), system=platform.mac_ver()[0],
                 rustc=sp.check_output([args.cargo.with_name("rustc"), "--version"], text=True).strip(),
                 revision=args.revision, edits=args.edits, jobs=args.jobs, incremental=args.incremental,
@@ -299,6 +324,8 @@ def main():
         parser.add_argument("--" + name, type=lambda p: Path(p).resolve(strict=True), required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--mode", choices=MODES, action="append", required=True)
+    parser.add_argument("--compare-active", type=lambda p: Path(p).resolve(strict=True), metavar="BLOOD",
+                        help="pair --tool RUST with BLOOD on LZMesh and LZBitmap using one native control")
     parser.add_argument("--patch", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--edits", type=int, choices=range(1, 21), default=6)
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=4)
@@ -315,11 +342,14 @@ def main():
         parser.error("choose each mode once and supply --patch only with compressed-final")
     if "active" in args.mode and not args.incremental:
         parser.error("active requires --incremental")
+    if args.compare_active and (args.mode != ["active"] or args.edits not in (10, 20)
+                                or args.edit_order != "interleaved" or args.codec != "lzmesh"
+                                or args.block_kib != 128 or args.dedup != "on" or args.tool.samefile(args.compare_active)):
+        parser.error("use different helpers, --mode active, 10 or 20 interleaved edits and default codec settings")
     if not re.fullmatch("[0-9a-f]{40}", args.revision) or sys.platform != "darwin":
         parser.error("require a pinned commit on macOS")
     if any(args.scratch == x or x in args.scratch.parents for x in (args.repo, args.registry)):
         parser.error("choose scratch space outside source and registry")
-    args.options = ["--codec", args.codec, "--block-kib", str(args.block_kib), "--dedup", args.dedup]
     os.umask(0o077)
     root = Path(tempfile.mkdtemp(prefix="smartdisk-commands-real-", dir=args.scratch))
     info = root.stat()

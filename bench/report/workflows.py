@@ -183,20 +183,47 @@ def case(mode, trial, schedule, build, archives):
     return result, edits
 
 
-def collect(items, project, archives):
-    output = []
+def comparisons(items, project):
+    """Validate every participant before presenting a control alongside each placement."""
     for raw in items:
-        require(raw["verified"] is True and raw["schema"] == 1
+        require(raw["verified"] is True and integer(raw["schema"], 1) and raw["schema"] in (1, 2)
                 and all(raw[k] == project[k] for k in ("revision", "jobs", "incremental"))
                 and integer(raw["jobs"], 1) and raw["jobs"] <= 4 and type(raw["incremental"]) is bool
                 and integer(raw["edits"], 1) and raw["edits"] <= 20 and raw["edit_mode"] in ("tag", "varied")
                 and type(raw["keep_debug_info"]) is bool and re.fullmatch(r"rustc [\w .()+-]+", raw["rustc"]),
                 "invalid workflow settings")
-        modes = raw["schedule"][0]["order"]
-        require(modes[0] == "native" and 2 <= len(modes) == len(set(modes))
-                and set(modes) == set(raw["trials"]) <= NAMES.keys(), "invalid workflow modes")
-        schedule = check_schedule(raw, modes)
+        if raw["schema"] == 1:
+            modes = raw["schedule"][0]["order"]
+            require(modes[0] == "native" and 2 <= len(modes) == len(set(modes))
+                    and set(modes) == set(raw["trials"]) <= NAMES.keys()
+                    and "helpers" not in raw, "invalid workflow modes")
+            yield raw, {name: name for name in modes}, check_schedule(raw, modes), {}
+            continue
+        names = ["native", "rust-lzmesh", "blood-lzmesh", "blood-lzbitmap", "rust-lzbitmap"]
+        helpers = raw.get("helpers", {})
+        require(raw.get("edit_order") == "interleaved" and raw["edits"] in (10, 20) and raw["incremental"]
+                and set(raw["trials"]) == set(names) and "helper_sha256" not in raw
+                and set(helpers) == {"rust", "blood"} and helpers["rust"] != helpers["blood"]
+                and all(isinstance(h, str) and re.fullmatch("[a-f0-9]{64}", h) for h in helpers.values()),
+                "invalid shared control trial")
+        # Check the original five-way schedule, including the other three
+        # participants. A projected two-way order would not be balanced.
+        schedule = check_schedule(raw, names)
+        for name in names[1:]:
+            cfg = raw["trials"][name]["config"]
+            engine, codec = name.split("-")
+            require(cfg and cfg["engine"] == engine and cfg["codec"] == codec
+                    and cfg["block_bytes"] == 131072 and cfg["shared_blocks"] is True,
+                    "incorrect shared control profile")
+            yield raw, {"native": "native", name: "active"}, schedule, dict(
+                shared_control=True, helper_sha256=helpers[engine])
+
+
+def collect(items, project, archives):
+    output = []
+    for raw, modes, schedule, metadata in comparisons(items, project):
         info = {k: raw[k] for k in ("edits", "edit_mode", "jobs", "incremental", "rustc")}
+        info.update(metadata)
         info["edit_order"] = raw.get("edit_order", "interleaved")
         if "variant" in raw:
             title(raw["variant"])
@@ -209,9 +236,9 @@ def collect(items, project, archives):
                 require(re.fullmatch(r"[\w.-]+", raw[key]), "invalid workflow system metadata")
                 info[key] = raw[key]
         cases = []
-        for mode in modes:
-            sequence = [step for step in schedule if mode in step[2]]
-            result, samples = case(mode, raw["trials"][mode], sequence, info, archives)
+        for label, mode in modes.items():
+            sequence = [step for step in schedule if label in step[2]]
+            result, samples = case(mode, raw["trials"][label], sequence, info, archives)
             cases.append(result)
             if mode == "native":
                 reference = [s["seconds"] for s in samples]
@@ -237,6 +264,15 @@ def collect(items, project, archives):
     return output
 
 
+def helper_identity(trial, tools):
+    """An engine archive can be shared by helpers with different I/O and launcher code."""
+    expected = tools[trial["config"]["engine"]].get("executable_sha256", {}).get("smartdisk-volume")
+    if expected is None or "helper_sha256" not in trial:
+        return "Helper unconfirmed"
+    require(isinstance(expected, str) and re.fullmatch("[0-9a-f]{64}", expected), "invalid app helper digest")
+    return "App helper" if trial["helper_sha256"] == expected else "Different helper"
+
+
 def markdown(data):
     if not data.get("commands"):
         return
@@ -245,9 +281,38 @@ def markdown(data):
            "initialization to the first build. Mounting and preparing the source are separate. "
            "The gain compares retained host space after restoring the source, before building tests. "
            "Each placement had a separate target and private registry.\n")
+    yield ("**App helper** means the command used the same executable as the measured app, checked by "
+           "SHA-256. Other trials can use different scheduling, launch or storage code even with the same "
+           "block engine. Python launchers and changed-range publication remain experiments.\n")
+    shared = [g for g in data["commands"] if g.get("shared_control")]
+    for offset in range(0, len(shared), 4):
+        group = shared[offset:offset+4]
+        yield "### One set of edits across both engines and codecs\n"
+        yield (f'These four placements use the same {group[0]["edits"]} edits and the same native commands. '
+               "Each participant takes every position equally often. The native row is counted once. "
+               "Each compressed placement leaves the active package and its incremental files on native APFS. "
+               "Total wait includes one unchanged build per edit. Space includes all retained output. "
+               "The detailed trials below repeat the same control for comparison.\n")
+        yield "| Engine | Codec at 128 KiB | Total wait | vs native | Edits within 5% | Command CPU per edit | Helper CPU per edit | Host GB | Gain |"
+        yield "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+        for i, trial in enumerate(group):
+            for row in trial["cases"][int(i > 0):]:
+                native = row["mode"] == "native"
+                engine = "Native APFS" if native else trial["config"]["engine"].capitalize()
+                codec = "—" if native else trial["config"]["codec"]
+                delta = "—" if native else f'{row["total_pct"]:+.1f}%'
+                count = "—" if native else f'{row["within"]}/{trial["edits"]}'
+                helper_time = "—" if native else f'{row["helper"]["cpu_s"]:.2f} s'
+                yield (f'| {engine} | {codec} | {row["total_s"]:.2f} s | {delta} | {count} | '
+                       f'{row["cpu_s"]:.2f} s | {helper_time} | {row["edited"]["host_bytes"]/1e9:.2f} | '
+                       f'{row["ratio"]:.2f}× |')
+        yield ""
+        yield "CPU figures are medians across edits. Helper counters extend to each checkpoint.\n"
     for index, group in enumerate(data["commands"], 1):
         cfg = group["config"]
-        label = (group["variant"] + " · ") if "variant" in group else ""
+        label = group.get("helper_identity", "Helper unconfirmed") + " · "
+        if "variant" in group:
+            label += group["variant"] + " · "
         yield (f'**Trial {index} · {label}{cfg["engine"].capitalize()} · {cfg["codec"].upper()} {cfg["block_bytes"]//1024} KiB '
                f'· dedup {"on" if cfg["shared_blocks"] else "off"}** '
                f'with {group["rustc"].split()[1]}, {group["edits"]} {group["edit_mode"]} edits '

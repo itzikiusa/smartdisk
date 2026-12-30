@@ -71,6 +71,28 @@ async function run(browser, file, folder, width, colorScheme) {
       await page.locator('#mix-go').fill('0');
       assert.match(await page.locator('#mix-summary').innerText(), /stays at 1×/);
     } else if (tab === 'speed') {
+      assert.match(await page.locator('#workflow-note').innerText(), /helper matches/);
+      const estimates = page.locator('#day-estimate tbody tr');
+      assert.ok(await estimates.count() >= 2);
+      const day = await page.locator('#day-estimate').innerText();
+      assert.match(day, /Rust/);
+      assert.match(day, /Blood/);
+      assert.doesNotMatch(day, /Changed ranges|Python/);
+      await page.locator('#day-edit').fill('0');
+      await page.locator('#day-warm').fill('0');
+      assert.equal(await estimates.count(), 0);
+      assert.match(await page.locator('#day-error').innerText(), /at least one/);
+      await page.locator('#day-cold').fill('1');
+      assert.ok(await estimates.count() >= 2);
+      await page.locator('#day-edit').fill('0.5');
+      assert.equal(await estimates.count(), 0);
+      await page.locator('#day-edit').fill('6');
+      await page.locator('#day-warm').fill('6');
+      await page.locator('#day-cold').fill('0');
+      assert.equal(await page.locator('#day-estimate').innerText(), day);
+      await select('workflow-clock', 'checked_');
+      assert.notEqual(await page.locator('#day-estimate').innerText(), day);
+      await select('workflow-clock', '');
       for (const [value, label] of [['total_pct', 'total wait'], ['delta_pct', 'median edit'], ['high_pct', 'worst edit']]) {
         await select('workflow-budget', value);
         assert.ok((await page.locator('#workflow-answer').innerText()).includes(label));
@@ -82,6 +104,12 @@ async function run(browser, file, folder, width, colorScheme) {
       assert.ok(await page.locator('#workflow-slowest tbody tr').count() > 0);
       assert.equal(await page.locator('#native-edit tbody tr').count(), 6);
       assert.equal(await page.locator('#tree-storage tbody tr').count(), 3);
+      assert.equal(await page.locator('#tree-cpu tbody tr').count(), 3);
+      await select('tree-count', '1');
+      assert.match(await page.locator('#tree-budget').innerText(), /[01]\/1\b/);
+      await all('tree-count');
+      const count = await page.locator('#tree-count').inputValue();
+      assert.match(await page.locator('#tree-budget').innerText(), new RegExp('/' + count + '\\b'));
     } else if (tab === 'engine') {
       assert.equal(await page.locator('#heap-totals tbody tr').count(), 4);
       if (width === 1280 && colorScheme === 'light') {

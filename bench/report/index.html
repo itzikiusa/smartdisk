@@ -175,6 +175,18 @@
       <div id="workflow-times"></div>
       <p class="note" id="workflow-note"></p>
       <p class="note" id="workflow-staging" hidden></p>
+      <details id="build-day">
+        <summary>Estimate the wait for a day of Rust builds</summary>
+        <p>Enter the number of commands you run. This table compares built-in placements across both measured apps. Rows marked “Shared control” use the same native builds across both codecs and engines. Other trials have separate controls. Only trials with an exact match to the app’s helper executable appear here.</p>
+        <div class="controls">
+          <label>Clean builds<input id="day-cold" type="number" min="0" step="1" required value="0" aria-describedby="day-error"></label>
+          <label>Rebuilds after edits<input id="day-edit" type="number" min="0" step="1" required value="6" aria-describedby="day-error"></label>
+          <label>Unchanged builds<input id="day-warm" type="number" min="0" step="1" required value="6" aria-describedby="day-error"></label>
+        </div>
+        <p id="day-error" class="cost" role="alert"></p>
+        <div id="day-estimate" aria-live="polite"></div>
+        <p>Each clean build uses the recorded first command. Edits and unchanged builds use the mean of all their samples so slow runs count. The schedule describes whether builds alternated between placements or stayed in one checkout. Timing includes the automatic checks in each command and follows the edit timing selector above. Mounting, source preparation, remount and tests are separate. The space column always uses the measured allocation after restoring the source. A different project, system load or cache state can change the result.</p>
+      </details>
       <details>
         <summary>Total wait and individual edits</summary>
         <p>Each total adds every edit and one unchanged build per edit. A single slow build counts in full. First use, remount, restoration and benchmark probes are separate. The timing selector can add an independent check to each package edit.</p>
@@ -244,6 +256,14 @@
     </div>
     <div id="tree-storage"></div>
     <p class="note" id="tree-note"></p>
+    <details>
+      <summary>How many builds stayed within 5%?</summary>
+      <div id="tree-budget"></div>
+      <p>The counts include all selected checkouts. Each command is compared with the same checkout on native APFS. Total wait includes the first build, one immediate repeat and another after reopening. Storage checks, mounting and executable probes are separate. The three configurations ran in sequence, so cache state and background load can vary.</p>
+      <h3>CPU time for this checkout</h3>
+      <div id="tree-cpu"></div>
+      <p>Command CPU includes Cargo and child processes across cores. Helper CPU covers the interval between checkpoints, including the clean build and immediate repeat. Its peak RSS covers the first mount through that checkpoint. The reopened command ran separately.</p>
+    </details>
     <div id="read-tuning">
       <h2>How much extra data do scattered reads fetch?</h2>
       <div class="controls"><label>Mapped executable<select id="read-variant"></select></label></div>
@@ -266,6 +286,7 @@
     <p>Both engines used the same block format and test oracles. Counts below describe different checks. They overlap, so adding them would overstate coverage.</p>
     <div id="checks"></div>
     <h2>What failed during development</h2>
+    <p>A disposable Rust build contained 195 stale pages. The stored blocks passed verification but the executable failed its signature check. Replaying the intended bytes reproduced an LZMesh stream that failed to decode. Both engines now compare every new compressed block with its original bytes and store the original if that comparison fails. A checkpoint reports earlier storage errors even if the latest flush succeeded.</p>
     <p>Injected short reads exposed silent damage during compaction and later during a partial write to a packed database page. Both engines shared the affected storage code. Compaction now verifies the data before committing, and the SQLite file layer rejects incomplete reads within an existing file. The extended matrix includes the previously failing cases.</p>
     <aside><strong>Keep an independent copy.</strong> No test proves zero data loss. Power cuts, kernel crashes, loss of the latest journal and a killed live mount helper remain risks. A missing journal can leave an older database that still verifies. Use reproducible caches first.</aside>
   </section>

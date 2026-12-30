@@ -19,6 +19,10 @@ With Playwright and Chromium installed, run `node bench/report/browser.cjs .buil
 
 ## Reading the results
 
+Under **Build speed**, expand **Estimate the wait for a day of Rust builds**. Set the counts of clean builds, rebuilds after edits and unchanged builds. The estimate uses the arithmetic mean of all the corresponding samples from each placement and its matched control. The four **Shared control** rows use one set of native commands. To reproduce an observed edit session, set clean builds to zero and both other counts to the trial's edit count. Switching the edit timing can add an independent check. Storage stays fixed at the recorded measurement.
+
+Only built-in modes with an exact helper executable match appear in this estimate. The full selector also includes older helpers and experimental launchers. **Build and storage** changes the detailed trial. **Edit timing** also changes the day estimate. The estimate leaves out mounting, test runs and changes in background work or cache state.
+
 | Question | Measurement |
 | --- | --- |
 | Will I wait longer at the terminal? | [Whole command](../real/COMMANDS.md) includes setup done on every call. Check the matched edit percentage and how often edits stayed within 5%. |

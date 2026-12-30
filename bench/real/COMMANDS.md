@@ -29,6 +29,21 @@ Choose one or more modes. Direct Cargo on APFS always runs as the control. Cargo
 | [`native-final`](../cargo_edits/) | Final link on native APFS | Helper, launcher, compiler wrapper, Cargo and automatic output check |
 | [`compressed-final`](../cargo_edits/) | Native temporary link, verified changed ranges published on SmartDisk | Helper, launcher, compiler wrapper, Cargo, publication and automatic output check |
 
+## Compare both app helpers in the same rotation
+
+Use the Rust build for `--tool` and the Blood build for `--compare-active`. This experiment measures the built-in `active` placement using LZMesh and LZBitmap at 128 KiB with sharing. Each of the four combinations has its own cache, mount and checkout. All four use the same one native control. Run on macOS 27 or later with Cargo and rustc 1.100.0.
+
+```sh
+python3 -B bench/real/commands.py \
+  --repo "$PROJECT" --revision "$(git -C "$PROJECT" rev-parse HEAD)" \
+  --registry "$HOME/.cargo/registry" --cargo "$CARGO_BIN" --scratch "$private" \
+  --tool "$PWD/.build/SmartDisk-Rust.app/Contents/MacOS/smartdisk-volume" \
+  --compare-active "$PWD/.build/SmartDisk-Blood.app/Contents/MacOS/smartdisk-volume" \
+  --jobs 4 --incremental --edits 10 --varied-edits --mode active > "$private/paired-active.json"
+```
+
+Ten edits complete one rotation. Each participant takes each position twice. Twenty edits repeat the rotation. The five clean builds run once in fixed order. Each edit and its unchanged follow-up use the same order. One JSON record preserves the complete five-way schedule. Include this record **once** in the report plan's `commands` array. The report checks both helper hashes against the measured app binaries and keeps a single control for all four comparisons. Host allocation includes the native package, binary and incremental files. Source preparation, independent checks and remount probes stay outside the primary command time.
+
 ## Read the numbers
 
 Use the default `--edit-order interleaved` for matched comparisons under changing system load. To model staying in one checkout, add `--edit-order consecutive`. The second option runs every edit and its unchanged follow-up on native APFS, then does the same for each candidate in order. This can keep dependencies in memory between builds. Compare trial types separately. The consecutive schedule is more vulnerable to a change in load between candidates.

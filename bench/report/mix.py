@@ -46,7 +46,8 @@ def cache_options(data):
         for mode, title in (("package", "Native binary"), ("active", "Native binary and incremental files")):
             if mode not in cases:
                 continue
-            controls = pairs.setdefault((cohort, profile, tuple(cases), title, trial["edit_order"]), {})
+            schedule = "shared control" if trial.get("shared_control") else trial["edit_order"]
+            controls = pairs.setdefault((cohort, profile, tuple(cases), title, schedule), {})
             engine = config["engine"]
             if engine in controls:
                 raise ValueError("ambiguous matched cache measurements")

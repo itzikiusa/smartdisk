@@ -665,8 +665,11 @@ def collect(folder):
         result["native_apfs"] = collect_native(read(folder, "native.json"), result["metadata"], result["project"])
     if (folder / "performance.json.gz").exists():
         import performance
+        import workflows
         result["performance"] = performance.collect(
             read(folder, "performance.json"), result["project"], result["workloads"]["otto"], archives)
+        for command in result["performance"]["commands"]:
+            command["helper_identity"] = workflows.helper_identity(command, result["tools"])
     if (folder / "live.json.gz").exists():
         import live_read
         runs = read(folder, "live.json")

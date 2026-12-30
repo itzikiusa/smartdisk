@@ -1,5 +1,9 @@
 """Synthetic full-command trials and deliberate evidence mismatches."""
+from copy import deepcopy
 import json
+from pathlib import Path
+import shutil
+import subprocess
 import unittest
 
 from collect import cargo_launches
@@ -93,7 +97,104 @@ def staged():
     return data
 
 
+def shared_trial():
+    base = workflow()
+    names = ["native", "rust-lzmesh", "blood-lzmesh", "blood-lzbitmap", "rust-lzbitmap"]
+    trials = {}
+    for name in names:
+        trial = deepcopy(base["trials"]["native" if name == "native" else "active"])
+        if name != "native":
+            engine, codec = name.split("-")
+            trial["config"].update(engine=engine, codec=codec, engine_build=BUILD if engine == "blood" else "2" * 64)
+        seq = trial["samples"]
+        i = next(i for i, row in enumerate(seq) if row["phase"] == "edit")
+        seq[i:i+2] = [dict(deepcopy(row), tag=f"edit-{j}") for j in range(10) for row in seq[i:i+2]]
+        trials[name] = trial
+
+    def row(kind, tag, rotation):
+        order = [names[(i + rotation) % 5] for i in (0, 1, -1, 2, -2)]
+        return dict(phase=kind, tag=tag, order=order[::-1] if 5 <= rotation < 10 else order)
+
+    schedule = [dict(phase="cold", tag=None, order=names), *[row("unchanged", None, i) for i in (1, 2, 3)]]
+    schedule.extend(row(kind, f"edit-{j}", j) for j in range(10) for kind in ("edit", "warm"))
+    schedule.append(row("restore", None, 10))
+    return dict(base, schema=2, trials=trials, edits=10, edit_order="interleaved", schedule=schedule,
+                helpers=dict(rust="3" * 64, blood="4" * 64))
+
+
 class FullCommandTests(unittest.TestCase):
+    def test_one_native_control_and_all_four_edit_schedules(self):
+        raw = shared_trial()
+        archives = dict(blood=BUILD, rust="2" * 64)
+        results = workflows.collect([raw], PROJECT, archives)
+        self.assertEqual(len(results), 4)
+        for item in results:
+            self.assertIs(item["shared_control"], True)
+            self.assertEqual(item["helper_sha256"], raw["helpers"][item["config"]["engine"]])
+            self.assertEqual(item["cases"][0], results[0]["cases"][0])
+            self.assertEqual(item["cases"][1]["within"], 10)
+            self.assertAlmostEqual(item["cases"][1]["total_s"], 208)
+        text = "\n".join(workflows.markdown(dict(commands=results)))
+        self.assertEqual(text.count("| Native APFS | — | 200.00 s |"), 1)
+        self.assertIn("| Rust | lzbitmap | 208.00 s | +4.0% | 10/10 |", text)
+        self.assertIn("| Blood | lzmesh | 208.00 s | +4.0% | 10/10 |", text)
+        for mutate in (
+            lambda r: r["helpers"].update(rust=r["helpers"]["blood"]),
+            lambda r: r.update(helper_sha256="5" * 64),
+            lambda r: r["schedule"][7]["order"].reverse(),
+            lambda r: r["trials"].pop("blood-lzbitmap"),
+            lambda r: r.update(edits=9),
+            lambda r: r["trials"]["rust-lzmesh"]["config"].update(shared_blocks=False),
+            lambda r: r["trials"]["rust-lzbitmap"]["config"].update(codec="lzmesh"),
+            lambda r: phase(r, "blood-lzbitmap", "warm").update(tag="wrong"),
+        ):
+            trial = deepcopy(raw)
+            mutate(trial)
+            with self.assertRaises(ValueError):
+                workflows.collect([trial], PROJECT, archives)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is optional for the day estimate")
+    def test_day_estimate_matches_each_control_and_keeps_slow_samples(self):
+        program = Path(__file__).with_name("performance.js").read_text() + """
+const assert = require('node:assert/strict');
+const item = (mode, first, edits, checks, hits) => ({
+    mode, cold_s:first, edit_times:edits, checked_edit_times:checks, warm_times:hits
+});
+const trial = {
+    helper_identity:'App helper',
+    cases:[item('native', 100, [4, 4, 16], [4, 4, 16], [2, 2, 2]),
+           item('package', 110, [3, 3, 18], [4, 4, 19], [2, 2, 2]),
+           item('active', 105, [4, 4, 16], [4, 4, 16], [2, 2, 2]),
+           item('compressed-final', 5, [3], [3], [3])]
+};
+const other = {...trial, cases:[item('native', 80, [2], [2], [1]), item('volume', 90, [3], [3], [1])]};
+const examples = [trial, {...trial, helper_identity:'Different helper'}, {...trial, helper_identity:null}, other];
+const project = (n, clock='') => estimateBuildDay(examples, n, clock).map(r => [r.native, r.seconds, r.within]);
+assert.deepEqual(project([1, 0, 0]), [[100, 110, false], [100, 105, true], [80, 90, false]]);
+assert.deepEqual(project([0, 3, 3]), [[30, 30, true], [30, 30, true], [9, 12, false]]);
+assert.deepEqual(project([0, 3, 3], 'checked_')[0], [30, 33, false]);
+assert.deepEqual(project([1, 5, 2])[0], [144, 154, false]);
+for (const n of [[0,0,0], [1,-1,2], [1,0.5,2], [1,2], [NaN,1,1], [Infinity,2,2]]) {
+    assert.throws(() => project(n), RangeError);
+}
+"""
+        subprocess.run(["node", "-e", program], check=True)
+
+    def test_engine_alone_cannot_establish_app_helper_identity(self):
+        tools = {"blood": dict(archive_sha256=BUILD,
+                               executable_sha256={"smartdisk-volume": "5" * 64})}
+        trial = check(workflow())[0]
+        self.assertEqual(workflows.helper_identity(trial, tools), "Helper unconfirmed")
+        trial["helper_sha256"] = BUILD
+        self.assertEqual(workflows.helper_identity(trial, tools), "Different helper")
+        trial["helper_sha256"] = "5" * 64
+        trial["helper_identity"] = workflows.helper_identity(trial, tools)
+        self.assertEqual(trial["helper_identity"], "App helper")
+        self.assertIn("Trial 1 · App helper", "\n".join(workflows.markdown(dict(commands=[trial]))))
+        self.assertEqual(workflows.helper_identity(trial, {"blood": {}}), "Helper unconfirmed")
+        with self.assertRaises(ValueError):
+            workflows.helper_identity(trial, {"blood": dict(executable_sha256={"smartdisk-volume": ""})})
+
     def test_consecutive_edits_require_the_declared_schedule_for_every_mode(self):
         grouped = dict(workflow(), edit_order="consecutive")
         with self.assertRaises(ValueError):
