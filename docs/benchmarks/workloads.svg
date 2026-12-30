@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="585" viewBox="0 0 720 468" role="img" aria-labelledby="title desc">
+<title id="title">Disk space saved vs native APFS</title>
+<desc id="desc">Positive values are savings and negative values mean extra disk use. Real builds including 15 retained Rust builds. Go tools cache measured +75.8% for Rust and +75.8% for Blood. 15 Rust builds kept measured +70.3% for Rust and +70.3% for Blood. 1 Rust build + tests measured +45.8% for Rust and +47.4% for Blood. Small synthetic media samples. H.264 video measured −9.4% for Rust and −9.4% for Blood. JPEG images measured −3.8% for Rust and −9.3% for Blood. PNG images measured −3.7% for Rust and −3.7% for Blood. ZIP game assets measured −3.8% for Rust and −3.9% for Blood.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+@media (max-width:550px){text{font-size:21px}text[font-size="27"]{font-size:30px}text[font-size="15"]{font-size:18px}}
+@media (prefers-color-scheme:dark){
+.paper{fill:#121b25}
+.line{fill:#344353}
+.ink{fill:#f4f7fb}
+.muted{fill:#b1c2d2}
+.native{fill:#a9bed2}
+.rust{fill:#60dfc1}
+.blood{fill:#91baff}
+.over{fill:#ffb586}
+.shade{fill:#30221e}
+.track{fill:#304153}
+}
+</style>
+<rect x="0" y="0" width="720.000" height="468" rx="16" class="line" fill="#dce3ea"/>
+<rect x="1" y="1" width="718.000" height="466" rx="15" class="paper" fill="#ffffff"/>
+<text x="26" y="41" font-size="27" font-weight="700" text-anchor="start" class="ink" fill="#15283c">Disk space saved vs native APFS</text>
+<text x="26" y="70" font-size="18" font-weight="400" text-anchor="start" class="muted" fill="#506478">Rust is the top bar. Negative values mean extra disk use.</text>
+<text x="26" y="109" font-size="18" font-weight="700" text-anchor="start" class="ink" fill="#15283c">Real builds</text>
+<text x="26" y="263" font-size="18" font-weight="700" text-anchor="start" class="ink" fill="#15283c">Small synthetic samples · 14–22 MB on APFS</text>
+<text x="602" y="109" font-size="18" font-weight="700" text-anchor="end" class="rust" fill="#007464">Rust</text>
+<text x="694" y="109" font-size="18" font-weight="700" text-anchor="end" class="blood" fill="#285dbc">Blood</text>
+<text x="237" y="109" font-size="15" font-weight="500" text-anchor="end" class="muted" fill="#506478">−10%</text>
+<text x="268" y="109" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">0%</text>
+<text x="330" y="109" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">20%</text>
+<text x="392" y="109" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">40%</text>
+<text x="454" y="109" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">60%</text>
+<text x="516" y="109" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">80%</text>
+<rect x="237" y="121" width="31.000" height="114" rx="0" class="shade" fill="#fff5ed"/>
+<rect x="236.35" y="121" width="1.300" height="114" rx="0" class="line" fill="#dce3ea"/>
+<rect x="267.35" y="121" width="1.300" height="114" rx="0" class="native" fill="#53677c"/>
+<rect x="329.35" y="121" width="1.300" height="114" rx="0" class="line" fill="#dce3ea"/>
+<rect x="391.35" y="121" width="1.300" height="114" rx="0" class="line" fill="#dce3ea"/>
+<rect x="453.35" y="121" width="1.300" height="114" rx="0" class="line" fill="#dce3ea"/>
+<rect x="515.35" y="121" width="1.300" height="114" rx="0" class="line" fill="#dce3ea"/>
+<rect x="26" y="121" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="147" font-size="18" font-weight="500" text-anchor="start" class="ink" fill="#15283c">Go tools cache</text>
+<rect x="268" y="129" width="234.862" height="10" rx="1" class="rust" fill="#007464"/>
+<text x="602" y="147" font-size="18" font-weight="600" text-anchor="end" class="rust" fill="#007464">+75.8%</text>
+<rect x="268" y="142" width="234.862" height="10" rx="1" class="blood" fill="#285dbc"/>
+<text x="694" y="147" font-size="18" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">+75.8%</text>
+<rect x="26" y="159" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="185" font-size="18" font-weight="500" text-anchor="start" class="ink" fill="#15283c">15 Rust builds kept</text>
+<rect x="268" y="167" width="217.991" height="10" rx="1" class="rust" fill="#007464"/>
+<text x="602" y="185" font-size="18" font-weight="600" text-anchor="end" class="rust" fill="#007464">+70.3%</text>
+<rect x="268" y="180" width="217.892" height="10" rx="1" class="blood" fill="#285dbc"/>
+<text x="694" y="185" font-size="18" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">+70.3%</text>
+<rect x="26" y="197" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="223" font-size="18" font-weight="500" text-anchor="start" class="ink" fill="#15283c">1 Rust build + tests</text>
+<rect x="268" y="205" width="142.107" height="10" rx="1" class="rust" fill="#007464"/>
+<text x="602" y="223" font-size="18" font-weight="600" text-anchor="end" class="rust" fill="#007464">+45.8%</text>
+<rect x="268" y="218" width="146.872" height="10" rx="1" class="blood" fill="#285dbc"/>
+<text x="694" y="223" font-size="18" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">+47.4%</text>
+<rect x="26" y="235" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<rect x="237" y="275" width="31.000" height="152" rx="0" class="shade" fill="#fff5ed"/>
+<rect x="236.35" y="275" width="1.300" height="152" rx="0" class="line" fill="#dce3ea"/>
+<rect x="267.35" y="275" width="1.300" height="152" rx="0" class="native" fill="#53677c"/>
+<rect x="329.35" y="275" width="1.300" height="152" rx="0" class="line" fill="#dce3ea"/>
+<rect x="391.35" y="275" width="1.300" height="152" rx="0" class="line" fill="#dce3ea"/>
+<rect x="453.35" y="275" width="1.300" height="152" rx="0" class="line" fill="#dce3ea"/>
+<rect x="515.35" y="275" width="1.300" height="152" rx="0" class="line" fill="#dce3ea"/>
+<rect x="26" y="275" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="301" font-size="18" font-weight="500" text-anchor="start" class="ink" fill="#15283c">H.264 video</text>
+<rect x="238.86" y="283" width="29.140" height="10" rx="1" class="rust" fill="#007464"/>
+<text x="602" y="301" font-size="18" font-weight="600" text-anchor="end" class="rust" fill="#007464">−9.4%</text>
+<rect x="238.86" y="296" width="29.140" height="10" rx="1" class="blood" fill="#285dbc"/>
+<text x="694" y="301" font-size="18" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">−9.4%</text>
+<rect x="26" y="313" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="339" font-size="18" font-weight="500" text-anchor="start" class="ink" fill="#15283c">JPEG images</text>
+<rect x="256.22" y="321" width="11.780" height="10" rx="1" class="rust" fill="#007464"/>
+<text x="602" y="339" font-size="18" font-weight="600" text-anchor="end" class="rust" fill="#007464">−3.8%</text>
+<rect x="239.17" y="334" width="28.830" height="10" rx="1" class="blood" fill="#285dbc"/>
+<text x="694" y="339" font-size="18" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">−9.3%</text>
+<rect x="26" y="351" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="377" font-size="18" font-weight="500" text-anchor="start" class="ink" fill="#15283c">PNG images</text>
+<rect x="256.53" y="359" width="11.470" height="10" rx="1" class="rust" fill="#007464"/>
+<text x="602" y="377" font-size="18" font-weight="600" text-anchor="end" class="rust" fill="#007464">−3.7%</text>
+<rect x="256.53" y="372" width="11.470" height="10" rx="1" class="blood" fill="#285dbc"/>
+<text x="694" y="377" font-size="18" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">−3.7%</text>
+<rect x="26" y="389" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="415" font-size="18" font-weight="500" text-anchor="start" class="ink" fill="#15283c">ZIP game assets</text>
+<rect x="256.22" y="397" width="11.780" height="10" rx="1" class="rust" fill="#007464"/>
+<text x="602" y="415" font-size="18" font-weight="600" text-anchor="end" class="rust" fill="#007464">−3.8%</text>
+<rect x="255.91" y="410" width="12.090" height="10" rx="1" class="blood" fill="#285dbc"/>
+<text x="694" y="415" font-size="18" font-weight="600" text-anchor="end" class="blood" fill="#285dbc">−3.9%</text>
+<rect x="26" y="427" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="454" font-size="17" font-weight="400" text-anchor="start" class="muted" fill="#506478">Whole stores at checkpoint. Each sample used a fresh volume.</text>
+</svg>

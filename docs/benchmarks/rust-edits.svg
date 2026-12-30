@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="545" viewBox="0 0 720 436" role="img" aria-labelledby="title desc">
+<title id="title">Edit time relative to native APFS</title>
+<desc id="desc">Each point compares one edit with its native APFS time. Changes by edit in order. Rust · LZMesh +14.3%, −14.9%, −10.4%, −15.0%, +3.1%, −13.4%, −13.5%, −13.5%, −22.2%, −16.4%. Blood · LZMesh +14.4%, −16.5%, −21.2%, −10.8%, −10.4%, −22.8%, −16.0%, −13.5%, −19.2%, −23.2%. Rust · LZBitmap −15.1%, +12.7%, −15.1%, −16.1%, −14.8%, −16.5%, −17.2%, −13.1%, −17.3%, −19.7%. Blood · LZBitmap +36.0%, −10.7%, −22.4%, −14.6%, −9.9%, −21.1%, −15.2%, −12.4%, −18.6%, −19.0%.</desc>
+<style>
+text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+@media (max-width:550px){text{font-size:21px}text[font-size="27"]{font-size:30px}text[font-size="15"]{font-size:18px}}
+@media (prefers-color-scheme:dark){
+.paper{fill:#121b25}
+.line{fill:#344353}
+.ink{fill:#f4f7fb}
+.muted{fill:#b1c2d2}
+.native{fill:#a9bed2}
+.rust{fill:#60dfc1}
+.blood{fill:#91baff}
+.over{fill:#ffb586}
+.shade{fill:#30221e}
+.track{fill:#304153}
+}
+</style>
+<rect x="0" y="0" width="720.000" height="436" rx="16" class="line" fill="#dce3ea"/>
+<rect x="1" y="1" width="718.000" height="434" rx="15" class="paper" fill="#ffffff"/>
+<text x="26" y="41" font-size="27" font-weight="700" text-anchor="start" class="ink" fill="#15283c">Edit time relative to native APFS</text>
+<text x="26" y="70" font-size="18" font-weight="400" text-anchor="start" class="muted" fill="#506478">Each setup met the +5% time limit on 9 of 10 matched edits.</text>
+<rect x="430.077" y="128" width="250.923" height="248" rx="0" class="shade" fill="#fff5ed"/>
+<rect x="250.246" y="128" width="1.200" height="248" rx="0" class="line" fill="#dce3ea"/>
+<text x="250.846" y="114" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">−20%</text>
+<rect x="321.938" y="128" width="1.200" height="248" rx="0" class="line" fill="#dce3ea"/>
+<text x="322.538" y="114" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">−10%</text>
+<rect x="393.631" y="128" width="1.200" height="248" rx="0" class="native" fill="#53677c"/>
+<text x="389.231" y="114" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">0%</text>
+<rect x="537.015" y="128" width="1.200" height="248" rx="0" class="line" fill="#dce3ea"/>
+<text x="537.615" y="114" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">+20%</text>
+<rect x="608.708" y="128" width="1.200" height="248" rx="0" class="line" fill="#dce3ea"/>
+<text x="609.308" y="114" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">+30%</text>
+<rect x="680.4" y="128" width="1.200" height="248" rx="0" class="line" fill="#dce3ea"/>
+<text x="681" y="114" font-size="15" font-weight="500" text-anchor="middle" class="muted" fill="#506478">+40%</text>
+<text x="435.077" y="114" font-size="15" font-weight="700" text-anchor="middle" class="over" fill="#a63d11">+5%</text>
+<rect x="429.077" y="128" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="137" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="146" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="155" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="164" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="173" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="182" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="191" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="200" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="209" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="218" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="227" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="236" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="245" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="254" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="263" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="272" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="281" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="290" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="299" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="308" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="317" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="326" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="335" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="344" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="353" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="362" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="429.077" y="371" width="2.000" height="5" rx="0" class="over" fill="#a63d11"/>
+<rect x="26" y="128" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<rect x="26" y="190" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<rect x="26" y="252" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<rect x="26" y="314" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<rect x="26" y="376" width="668.000" height="1" rx="0" class="line" fill="#dce3ea"/>
+<text x="26" y="153" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Rust · LZMesh</text>
+<text x="26" y="179" font-size="16" font-weight="500" text-anchor="start" class="muted" fill="#506478">−13.5% median</text>
+<path d="M496.593 152.5l6.5 6.5 -6.5 6.5 -6.5 -6.5Z" class="over" fill="#a63d11"><title>Rust · LZMesh, edit 1. 12.782 s vs 11.185 s on native APFS (+14.3%).</title></path>
+<text x="508.593" y="165" font-size="17" font-weight="650" text-anchor="start" class="over" fill="#a63d11">+14.3%</text>
+<circle cx="287.655" cy="159" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 2. 8.619 s vs 10.124 s on native APFS (−14.9%).</title></circle>
+<circle cx="319.973" cy="159" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 3. 9.070 s vs 10.118 s on native APFS (−10.4%).</title></circle>
+<circle cx="286.954" cy="149" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 4. 8.604 s vs 10.118 s on native APFS (−15.0%).</title></circle>
+<circle cx="416.561" cy="159" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 5. 9.733 s vs 9.439 s on native APFS (+3.1%).</title></circle>
+<circle cx="298.131" cy="159" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 6. 8.928 s vs 10.310 s on native APFS (−13.4%).</title></circle>
+<circle cx="297.712" cy="149" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 7. 8.594 s vs 9.931 s on native APFS (−13.5%).</title></circle>
+<circle cx="297.289" cy="169" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 8. 8.378 s vs 9.688 s on native APFS (−13.5%).</title></circle>
+<circle cx="234.717" cy="159" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 9. 7.852 s vs 10.099 s on native APFS (−22.2%).</title></circle>
+<circle cx="276.803" cy="159" r="4.25" class="rust" fill="#007464"><title>Rust · LZMesh, edit 10. 8.393 s vs 10.037 s on native APFS (−16.4%).</title></circle>
+<text x="26" y="215" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Blood · LZMesh</text>
+<text x="26" y="241" font-size="16" font-weight="500" text-anchor="start" class="muted" fill="#506478">−16.2% median</text>
+<path d="M497.491 214.5l6.5 6.5 -6.5 6.5 -6.5 -6.5Z" class="over" fill="#a63d11"><title>Blood · LZMesh, edit 1. 12.796 s vs 11.185 s on native APFS (+14.4%).</title></path>
+<text x="509.491" y="227" font-size="17" font-weight="650" text-anchor="start" class="over" fill="#a63d11">+14.4%</text>
+<circle cx="276.254" cy="221" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 2. 8.458 s vs 10.124 s on native APFS (−16.5%).</title></circle>
+<circle cx="242.173" cy="221" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 3. 7.972 s vs 10.118 s on native APFS (−21.2%).</title></circle>
+<circle cx="316.714" cy="221" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 4. 9.024 s vs 10.118 s on native APFS (−10.8%).</title></circle>
+<circle cx="319.493" cy="211" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 5. 8.455 s vs 9.439 s on native APFS (−10.4%).</title></circle>
+<circle cx="231.098" cy="221" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 6. 7.964 s vs 10.310 s on native APFS (−22.8%).</title></circle>
+<circle cx="279.665" cy="211" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 7. 8.344 s vs 9.931 s on native APFS (−16.0%).</title></circle>
+<circle cx="297.659" cy="221" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 8. 8.383 s vs 9.688 s on native APFS (−13.5%).</title></circle>
+<circle cx="256.511" cy="221" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 9. 8.159 s vs 10.099 s on native APFS (−19.2%).</title></circle>
+<circle cx="227.589" cy="211" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZMesh, edit 10. 7.704 s vs 10.037 s on native APFS (−23.2%).</title></circle>
+<text x="26" y="277" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Rust · LZBitmap</text>
+<text x="26" y="303" font-size="16" font-weight="500" text-anchor="start" class="muted" fill="#506478">−15.6% median</text>
+<circle cx="286.035" cy="283" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 1. 9.497 s vs 11.185 s on native APFS (−15.1%).</title></circle>
+<path d="M485.156 276.5l6.5 6.5 -6.5 6.5 -6.5 -6.5Z" class="over" fill="#a63d11"><title>Rust · LZBitmap, edit 2. 11.408 s vs 10.124 s on native APFS (+12.7%).</title></path>
+<text x="497.156" y="289" font-size="17" font-weight="650" text-anchor="start" class="over" fill="#a63d11">+12.7%</text>
+<circle cx="286.246" cy="273" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 3. 8.594 s vs 10.118 s on native APFS (−15.1%).</title></circle>
+<circle cx="278.877" cy="293" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 4. 8.490 s vs 10.118 s on native APFS (−16.1%).</title></circle>
+<circle cx="288.352" cy="263" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 5. 8.045 s vs 9.439 s on native APFS (−14.8%).</title></circle>
+<circle cx="275.601" cy="283" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 6. 8.604 s vs 10.310 s on native APFS (−16.5%).</title></circle>
+<circle cx="271.218" cy="273" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 7. 8.227 s vs 9.931 s on native APFS (−17.2%).</title></circle>
+<circle cx="300.545" cy="283" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 8. 8.422 s vs 9.688 s on native APFS (−13.1%).</title></circle>
+<circle cx="270.141" cy="263" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 9. 8.351 s vs 10.099 s on native APFS (−17.3%).</title></circle>
+<circle cx="253.16" cy="283" r="4.25" class="rust" fill="#007464"><title>Rust · LZBitmap, edit 10. 8.062 s vs 10.037 s on native APFS (−19.7%).</title></circle>
+<text x="26" y="339" font-size="19" font-weight="600" text-anchor="start" class="ink" fill="#15283c">Blood · LZBitmap</text>
+<text x="26" y="365" font-size="16" font-weight="500" text-anchor="start" class="muted" fill="#506478">−14.9% median</text>
+<path d="M652.028 338.5l6.5 6.5 -6.5 6.5 -6.5 -6.5Z" class="over" fill="#a63d11"><title>Blood · LZBitmap, edit 1. 15.207 s vs 11.185 s on native APFS (+36.0%).</title></path>
+<text x="640.028" y="351" font-size="17" font-weight="650" text-anchor="end" class="over" fill="#a63d11">+36.0%</text>
+<circle cx="317.751" cy="345" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 2. 9.044 s vs 10.124 s on native APFS (−10.7%).</title></circle>
+<circle cx="233.671" cy="345" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 3. 7.852 s vs 10.118 s on native APFS (−22.4%).</title></circle>
+<circle cx="289.789" cy="345" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 4. 8.644 s vs 10.118 s on native APFS (−14.6%).</title></circle>
+<circle cx="322.911" cy="335" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 5. 8.500 s vs 9.439 s on native APFS (−9.9%).</title></circle>
+<circle cx="243.128" cy="335" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 6. 8.137 s vs 10.310 s on native APFS (−21.1%).</title></circle>
+<circle cx="285.007" cy="335" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 7. 8.418 s vs 9.931 s on native APFS (−15.2%).</title></circle>
+<circle cx="305.281" cy="345" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 8. 8.486 s vs 9.688 s on native APFS (−12.4%).</title></circle>
+<circle cx="260.558" cy="345" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 9. 8.216 s vs 10.099 s on native APFS (−18.6%).</title></circle>
+<circle cx="257.66" cy="335" r="4.25" class="blood" fill="#285dbc"><title>Blood · LZBitmap, edit 10. 8.125 s vs 10.037 s on native APFS (−19.0%).</title></circle>
+<circle cx="32" cy="407" r="4.25" class="native" fill="#53677c"><title>Within the time limit</title></circle>
+<text x="46" y="413" font-size="17" font-weight="500" text-anchor="start" class="ink" fill="#15283c">Within limit</text>
+<path d="M182 400.5l6.5 6.5 -6.5 6.5 -6.5 -6.5Z" class="over" fill="#a63d11"><title>Above the time limit</title></path>
+<text x="196" y="413" font-size="17" font-weight="500" text-anchor="start" class="ink" fill="#15283c">Over limit</text>
+<text x="694" y="413" font-size="17" font-weight="400" text-anchor="end" class="muted" fill="#506478">Negative values mean faster builds.</text>
+</svg>
